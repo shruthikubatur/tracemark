@@ -99,3 +99,29 @@ def test_who_and_when_adapter_normalizes_parquet_rows(tmp_path: Path) -> None:
     assert len(trace.events) == 2
     assert trace.events[0].agent_thought == "I checked the prices."
     assert trace.events[1].observation == "What is the final answer?"
+
+
+def test_who_and_when_ground_truth_is_in_outcome_evidence() -> None:
+    from scripts.annotation_ui import _resolve_outcome_evidence
+
+    evidence = _resolve_outcome_evidence(
+        {
+            "dataset_name": "who_and_when",
+            "final_outcome": "failure",
+            "metadata": {
+                "ground_truth": "$55",
+                "mistake_agent": "Verification_Expert",
+                "mistake_step": "1",
+                "mistake_reason": "The agent did not collect price data.",
+                "is_correct": False,
+            },
+        }
+    )
+
+    assert evidence["outcome_source"] == "who_and_when_ground_truth"
+    assert evidence["final_outcome"] == "failure"
+    assert evidence["ground_truth"] == "$55"
+    assert evidence["mistake_agent"] == "Verification_Expert"
+    assert evidence["mistake_step"] == "1"
+    assert evidence["mistake_reason"] == "The agent did not collect price data."
+    assert evidence["is_correct"] is False

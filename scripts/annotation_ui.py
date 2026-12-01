@@ -1403,6 +1403,18 @@ def _resolve_outcome_evidence(
             "nl_summary": nl_summary,
         }
 
+    if str(trace.get("dataset_name", "")).lower() == "who_and_when":
+        return {
+            "outcome_source": "who_and_when_ground_truth",
+            "grading_hint": "Who&When records are failure logs; attribution fields are dataset ground truth.",
+            "final_outcome": trace.get("final_outcome"),
+            "ground_truth": md.get("ground_truth"),
+            "mistake_agent": md.get("mistake_agent"),
+            "mistake_step": md.get("mistake_step"),
+            "mistake_reason": md.get("mistake_reason"),
+            "is_correct": md.get("is_correct"),
+        }
+
     source_file = md.get("source_file")
     raw_render_id = md.get("raw_render_episode_id")
     outcome_source = md.get("outcome_source", "unknown")
