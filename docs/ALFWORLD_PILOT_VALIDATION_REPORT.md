@@ -3,7 +3,7 @@
 **Project:** Tracemark  
 **Development branch:** `feature/alfworld-adapters`  
 **Local implementation commit:** `0cf17a1`  
-**Report date:** December 16, 2026  
+**Report date:** December 14, 2026  
 **Status:** **Provisional — automated structural checks passed; manual leakage/usability review and final regression rerun pending.**
 
 ## 1. Purpose and scope
@@ -124,3 +124,32 @@ git ls-files -- data/raw data/private outputs/alfworld_blind
 ---
 
 **Conclusion:** The pilot's automated structural checks and one observed Streamlit UI inspection are successful. This supports moving to a controlled *manual* review, **not** yet to a claim of validated scientific agreement or fully blind annotation.
+
+## Critical Finding: Implicit Reference-Step Leakage
+
+The manual review identified a systematic thought-completeness
+artifact in the 20-trace ALFWorld pilot.
+
+- All 10 Who&When Pro traces exhibit an abrupt reasoning cutoff.
+- All 10 AgentErrorBench traces retain reasoning throughout.
+- In every Who&When Pro pilot trace, the first missing thought
+  occurs exactly one step after the mapped reference step.
+- Source-data comparison confirmed that the missing thoughts
+  were not introduced by the normalization adapter.
+
+Implications:
+1. Reasoning completeness perfectly identifies dataset origin
+   within the current pilot.
+2. The cutoff reveals the Who&When Pro decisive-step reference.
+3. This may bias independent root-cause annotations.
+
+Status: BLOCKED for blind human annotation.
+
+Proposed mitigation:
+Evaluate a source-balanced representation with reasoning
+uniformly omitted, while preserving the complete original
+trajectories and private reference labels.
+
+The mitigation requires supervisor review because removing
+reasoning could reduce the information available for
+root-cause analysis.
