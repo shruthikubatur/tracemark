@@ -1456,6 +1456,10 @@ UNRESOLVED = "(choose one)"
 
 LOW_AGREEMENT = 0.66
 
+# Without this argument the app has no pre-label controls, so an annotator cannot
+# turn pre-labels on by curiosity or by accident.
+PRELABELS_FLAG = "--prelabels"
+
 
 @st.cache_resource
 def load_prelabels(path: str, version: float = 0.0) -> list[dict[str, Any]]:
@@ -1684,10 +1688,12 @@ def main() -> None:
         if intercode_root_input.strip() and not intercode_root.is_dir():
             st.caption("Path not found; gold SQL lookup will be skipped.")
 
-        st.divider()
-        prelabel_path, reveal_after_save, prelabeled_ids = _prelabel_settings(
-            Path("outputs") / (selected_run or "") / "prelabels"
-        )
+        prelabel_path, reveal_after_save, prelabeled_ids = None, False, None
+        if PRELABELS_FLAG in sys.argv[1:]:
+            st.divider()
+            prelabel_path, reveal_after_save, prelabeled_ids = _prelabel_settings(
+                Path("outputs") / (selected_run or "") / "prelabels"
+            )
 
         st.divider()
         st.subheader("Reset labels")

@@ -208,7 +208,15 @@ Long fields are shortened to fit `max_trace_chars`. The `truncated_fields` entry
 
 ### Working blind
 
-Keep **Pre-labels** set to **Off**. Nothing is loaded or shown.
+Start the app the normal way. Without the `--prelabels` flag there are no pre-label controls, and nothing is loaded or shown.
+
+The flag prevents accidents and curiosity. It is not a lock. Anyone can add the flag or open the run files directly. For a blind study, do not give annotators the `prelabels/` folder.
+
+The sections below need the flag:
+
+```bash
+python -m streamlit run scripts/annotation_ui.py --server.address localhost -- --prelabels
+```
 
 To measure how pre-labels change your labels, choose **Show**, tick **Reveal after first save**, and then choose a run. Label and save. The pre-labels appear after the save, and you may revise.
 

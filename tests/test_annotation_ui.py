@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ ENTITY = ("Boundary", "semantic", "entity_misinterpretation")
 @pytest.fixture(autouse=True)
 def _empty_folder(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["annotation_ui.py", "--prelabels"])
 
 
 def _write_run(*records) -> None:
@@ -73,6 +75,25 @@ def _click(at: AppTest, label: str) -> AppTest:
 
 def _saved() -> dict:
     return json.loads(LABELS.read_text().splitlines()[0])
+
+
+def test_without_the_flag_there_are_no_prelabel_controls(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["annotation_ui.py"])
+    _agreeing_run()
+    at = _open()
+    names = _labels(at.selectbox) + _labels(at.checkbox) + _labels(at.text_input)
+    assert not [n for n in names if "pre-label" in n.lower()]
+    assert "Pre-labels" not in [s.value for s in at.subheader]
+    _click(at, "Save labels to JSONL")
+    assert _saved()["assistance"] == {"mode": "blind"}
+
+
+def test_seen_prelabels_still_count_without_the_flag(monkeypatch) -> None:
+    _agreeing_run()
+    _show(_open())
+    monkeypatch.setattr(sys, "argv", ["annotation_ui.py"])
+    _click(_open(), "Save labels to JSONL")
+    assert _saved()["assistance"]["mode"] == "assisted"
 
 
 def test_off_shows_no_trace_of_the_prelabels() -> None:

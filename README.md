@@ -128,7 +128,13 @@ To measure agreement between models:
 python -m tracemark.prelabel.aggregate --input outputs/crmarena/prelabels/run_001.jsonl
 ```
 
-To review pre-labels in the UI, set **Pre-labels** to **Show** in the sidebar and choose a run. The setting is **Off** by default. See [docs/LABELING.md](docs/LABELING.md#llm-pre-labels) for how blind and assisted labels are kept apart.
+The UI hides everything about pre-labels by default, so normal labeling stays blind. To review pre-labels, start the app with the `--prelabels` flag. The extra `--` before it is needed.
+
+```bash
+python -m streamlit run scripts/annotation_ui.py --server.address localhost -- --prelabels
+```
+
+Then set **Pre-labels** to **Show** in the sidebar and choose a run. The setting still starts at **Off**. See [docs/LABELING.md](docs/LABELING.md#llm-pre-labels) for how blind and assisted labels are kept apart.
 
 ## Splitting work between annotators
 
