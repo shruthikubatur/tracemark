@@ -28,6 +28,14 @@ from tracemark.intercode.task_lookup import (
     intercode_root_from_env,
     lookup_intercode_task,
 )
+from tracemark.labels import (
+    build_external_system_payload,
+    build_looping_payload,
+    default_label_document,
+    propagation_from_rows,
+    step_labels_from_rows,
+    validate_failure_root_causes,
+)
 from tracemark.ontology import (
     CONFIDENCE_LEVELS,
     PRIMITIVE_HELPER_TEXT,
@@ -38,8 +46,16 @@ from tracemark.ontology import (
     classify_step_label,
     subtypes_for_primitive,
     tags_for_primitive_subtype,
-    validate_step_label,
 )
+from tracemark.prelabel.aggregate import build_consensus, model_name, proposal
+from tracemark.prelabel.assistance import (
+    assistance_mode,
+    build_assistance,
+    exposure_path,
+    load_exposures,
+    record_exposure,
+)
+from tracemark.prelabel.prompt import trace_sha256
 
 LOOPING_PATTERN_EXAMPLES = "repeated_tool_call, retry_loop, redundant_call, repeated_restatement_of_same_task_set, …"
 
@@ -304,12 +320,21 @@ def _reset_dependent_selectbox(
     st.session_state[track_key] = current_value
 
 
+def _row_columns(widths: list[float], *, split: int, compact: bool) -> list[Any]:
+    """Columns for one editor row. In compact mode the row takes two lines, broken at `split`."""
+    if not compact:
+        return st.columns(widths)
+    return [*st.columns(widths[:split]), *st.columns(widths[split:])]
+
+
 def _render_step_labels_editor(
     episode_id: str,
     doc_rows: list[Any],
     *,
     max_step: int,
+    compact: bool = False,
 ) -> list[dict[str, Any]]:
+    visibility = "visible" if compact else "collapsed"  # Compact rows have no header line.
     sig = json.dumps(doc_rows, sort_keys=True, default=str)
     rows_key = f"sl::{episode_id}::rows"
     sig_key = f"sl::{episode_id}::sig"
@@ -332,16 +357,17 @@ def _render_step_labels_editor(
         "Tags appear only when the subtype has child tags."
     )
 
-    header = st.columns([1, 1.2, 1.4, 1.6, 1.8, 0.8, 0.7, 1, 0.4])
-    header[0].markdown("**step**")
-    header[1].markdown("**primitive**")
-    header[2].markdown("**subtype**")
-    header[3].markdown("**tag**")
-    header[4].markdown("**explanation**")
-    header[5].markdown("**Root cause**", help=ROOT_CAUSE_TOOLTIP)
-    header[6].markdown("**Secondary**", help=SECONDARY_TOOLTIP)
-    header[7].markdown("**conf.**")
-    header[8].markdown("**del**")
+    if not compact:
+        header = st.columns([1, 1.2, 1.4, 1.6, 1.8, 0.8, 0.7, 1, 0.4])
+        header[0].markdown("**step**")
+        header[1].markdown("**primitive**")
+        header[2].markdown("**subtype**")
+        header[3].markdown("**tag**")
+        header[4].markdown("**explanation**")
+        header[5].markdown("**Root cause**", help=ROOT_CAUSE_TOOLTIP)
+        header[6].markdown("**Secondary**", help=SECONDARY_TOOLTIP)
+        header[7].markdown("**conf.**")
+        header[8].markdown("**del**")
 
     if not rows:
         st.caption("No step labels yet. Click **Add step label** to begin.")
@@ -350,7 +376,7 @@ def _render_step_labels_editor(
     delete_idx: int | None = None
 
     for i, seed in enumerate(rows):
-        cols = st.columns([1, 1.2, 1.4, 1.6, 1.8, 0.8, 0.7, 1, 0.4])
+        cols = _row_columns([1, 1.2, 1.4, 1.6, 1.8, 0.8, 0.7, 1, 0.4], split=4, compact=compact)
         p_key = f"{ns}::{i}::p"
         s_key = f"{ns}::{i}::s"
         t_key = f"{ns}::{i}::t"
@@ -386,7 +412,7 @@ def _render_step_labels_editor(
             if st.session_state[p_key] in STEP_PRIMITIVES
             else 0,
             key=p_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         _reset_dependent_selectbox(p_track, prim, s_key, _subtype_options(prim))
 
@@ -398,7 +424,7 @@ def _render_step_labels_editor(
             subtype_opts,
             index=subtype_opts.index(st.session_state[s_key]) if st.session_state[s_key] in subtype_opts else 0,
             key=s_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         _reset_dependent_selectbox(s_track, subtype, t_key, _tag_options(prim, subtype))
 
@@ -412,7 +438,7 @@ def _render_step_labels_editor(
                 tag_opts,
                 index=tag_opts.index(st.session_state[t_key]) if st.session_state[t_key] in tag_opts else 0,
                 key=t_key,
-                label_visibility="collapsed",
+                label_visibility=visibility,
             )
         else:
             cols[3].caption("—")
@@ -423,12 +449,12 @@ def _render_step_labels_editor(
             max_value=max(max_step, 0) + 500,
             step=1,
             key=step_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         explanation = cols[4].text_input(
             "explanation",
             key=expl_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         rc_choice = cols[5].selectbox(
             "Root cause",
@@ -437,12 +463,12 @@ def _render_step_labels_editor(
             if st.session_state[rc_key] in ROOT_CAUSE_OPTIONS
             else 0,
             key=rc_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         is_secondary = cols[6].checkbox(
             "Secondary",
             key=sec_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         conf = cols[7].selectbox(
             "confidence",
@@ -451,7 +477,7 @@ def _render_step_labels_editor(
             if st.session_state[conf_key] in CONFIDENCE_LEVELS
             else 1,
             key=conf_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         if cols[8].button("✕", key=f"{ns}::{i}::del"):
             delete_idx = i
@@ -505,7 +531,10 @@ def _render_step_labels_editor(
     return updated
 
 
-def _render_propagation_editor(episode_id: str, doc_rows: list[Any], *, max_step: int) -> list[dict[str, Any]]:
+def _render_propagation_editor(
+    episode_id: str, doc_rows: list[Any], *, max_step: int, compact: bool = False
+) -> list[dict[str, Any]]:
+    visibility = "visible" if compact else "collapsed"  # Compact rows have no header line.
     sig = json.dumps(doc_rows, sort_keys=True, default=str)
     rows_key = f"prop::{episode_id}::rows"
     sig_key = f"prop::{episode_id}::sig"
@@ -518,19 +547,20 @@ def _render_propagation_editor(episode_id: str, doc_rows: list[Any], *, max_step
         f"{TRAJECTORY_LABEL_DEFINITIONS['propagation']}"
     )
 
-    header = st.columns([1, 1.2, 1.4, 2, 1, 0.4])
-    header[0].markdown("**source step**")
-    header[1].markdown("**source primitive**")
-    header[2].markdown("**source subtype**")
-    header[3].markdown("**affected steps**")
-    header[4].markdown("**conf.**")
-    header[5].markdown("**del**")
+    if not compact:
+        header = st.columns([1, 1.2, 1.4, 2, 1, 0.4])
+        header[0].markdown("**source step**")
+        header[1].markdown("**source primitive**")
+        header[2].markdown("**source subtype**")
+        header[3].markdown("**affected steps**")
+        header[4].markdown("**conf.**")
+        header[5].markdown("**del**")
 
     updated: list[dict[str, Any]] = []
     delete_idx: int | None = None
 
     for i, seed in enumerate(rows):
-        cols = st.columns([1, 1.2, 1.4, 2, 1, 0.4])
+        cols = _row_columns([1, 1.2, 1.4, 2, 1, 0.4], split=3, compact=compact)
         p_key = f"{ns}::{i}::p"
         s_key = f"{ns}::{i}::s"
         p_track = f"{ns}::{i}::_p"
@@ -547,7 +577,7 @@ def _render_propagation_editor(episode_id: str, doc_rows: list[Any], *, max_step
             if st.session_state[p_key] in PROPAGATION_SOURCE_PRIMITIVES
             else 0,
             key=p_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         _reset_dependent_selectbox(p_track, prim, s_key, subtypes_for_primitive(prim))
 
@@ -559,7 +589,7 @@ def _render_propagation_editor(episode_id: str, doc_rows: list[Any], *, max_step
             subtype_opts,
             index=subtype_opts.index(st.session_state[s_key]) if st.session_state[s_key] in subtype_opts else 0,
             key=s_key,
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
 
         source_step = cols[0].number_input(
@@ -569,13 +599,13 @@ def _render_propagation_editor(episode_id: str, doc_rows: list[Any], *, max_step
             value=int(seed.get("source_step") or 0),
             step=1,
             key=f"{ns}::{i}::step",
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         affected = cols[3].text_input(
             "affected_steps",
             value=str(seed.get("affected_steps") or ""),
             key=f"{ns}::{i}::aff",
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         conf = cols[4].selectbox(
             "confidence",
@@ -584,7 +614,7 @@ def _render_propagation_editor(episode_id: str, doc_rows: list[Any], *, max_step
             if seed.get("confidence") in CONFIDENCE_LEVELS
             else 1,
             key=f"{ns}::{i}::conf",
-            label_visibility="collapsed",
+            label_visibility=visibility,
         )
         if cols[5].button("✕", key=f"{ns}::{i}::del"):
             delete_idx = i
@@ -666,148 +696,11 @@ def _list_index_for_focus_step(events: list[dict[str, Any]], step_idx: int) -> i
     return None
 
 
-def default_label_document(episode_id: str) -> dict[str, Any]:
-    return {
-        "annotation_key": episode_id,
-        "schema_version": SCHEMA_VERSION,
-        "trace_id": episode_id,
-        "episode_id": episode_id,
-        "is_failure_trace": False,
-        "step_labels": [],
-        "propagation_events": [],
-        "looping": {"present": False},
-        "external_system": {"present": False},
-        "notes": "",
-    }
-
-
-def _strip_optional_str(value: Any) -> str | None:
-    if value is None or (isinstance(value, float) and pd.isna(value)):
-        return None
-    s = str(value).strip()
-    return s if s else None
-
-
-def _parse_int_list_field(raw: Any, field_name: str) -> tuple[list[int] | None, str | None]:
-    if raw is None or (isinstance(raw, float) and pd.isna(raw)):
-        return [], None
-    s = str(raw).strip()
-    if not s:
-        return [], None
-    out: list[int] = []
-    for part in re.split(r"[,;\s]+", s):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            out.append(int(part))
-        except ValueError:
-            return None, f"{field_name}: invalid integer token {part!r}"
-    return out, None
-
-
-def step_labels_from_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    errors: list[str] = []
-    rows_out: list[dict[str, Any]] = []
-    for i, row in enumerate(rows):
-        try:
-            step = int(row.get("step", 0))
-        except (TypeError, ValueError):
-            errors.append(f"Row {i}: invalid step")
-            continue
-        prim = _strip_optional_str(row.get("primitive"))
-        if not prim:
-            continue
-        subtype = _strip_optional_str(row.get("subtype")) or ""
-        tag = _strip_optional_str(row.get("tag")) or ""
-        row_errors = validate_step_label(primitive=prim, subtype=subtype, tag=tag)
-        for msg in row_errors:
-            errors.append(f"Row {i}: {msg}")
-        if row_errors:
-            continue
-        conf = _strip_optional_str(row.get("confidence")) or "medium"
-        if conf not in CONFIDENCE_LEVELS:
-            errors.append(f"Row {i}: confidence must be one of {CONFIDENCE_LEVELS}")
-            continue
-        rec: dict[str, Any] = {
-            "step": step,
-            "primitive": prim,
-            "subtype": subtype,
-            "confidence": conf,
-            "is_root_cause": bool(row.get("is_root_cause", False)),
-            "is_secondary": bool(row.get("is_secondary", False)),
-        }
-        if tag:
-            rec["tag"] = tag
-        expl = _strip_optional_str(row.get("explanation"))
-        if expl:
-            rec["explanation"] = expl
-        rows_out.append(rec)
-    return rows_out, errors
-
-
-def validate_failure_root_causes(
-    step_labels: list[dict[str, Any]],
-    *,
-    is_failure: bool,
-) -> list[str]:
-    if not is_failure:
-        return []
-    if not any(bool(sl.get("is_root_cause")) for sl in step_labels):
-        return ["Failure traces require at least one step label with Root cause = Yes."]
-    return []
-
-
 def step_labels_from_dataframe(df: pd.DataFrame) -> tuple[list[dict[str, Any]] | None, list[str]]:
     if df is None or df.empty:
         return [], []
     rows = df.to_dict(orient="records")
     return step_labels_from_rows(rows)
-
-
-def propagation_from_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    errors: list[str] = []
-    out: list[dict[str, Any]] = []
-    for i, row in enumerate(rows):
-        try:
-            source_step = int(row.get("source_step", 0))
-        except (TypeError, ValueError):
-            errors.append(f"Propagation row {i}: invalid source_step")
-            continue
-        sp = _strip_optional_str(row.get("source_primitive"))
-        if not sp:
-            continue
-        if sp not in PROPAGATION_SOURCE_PRIMITIVES:
-            errors.append(f"Propagation row {i}: source_primitive must be one of {PROPAGATION_SOURCE_PRIMITIVES}")
-            continue
-        sst = _strip_optional_str(row.get("source_subtype")) or ""
-        if sst and sst not in subtypes_for_primitive(sp):
-            errors.append(
-                f"Propagation row {i}: source_subtype {sst!r} not valid for {sp!r}; "
-                f"expected one of: {', '.join(subtypes_for_primitive(sp))}"
-            )
-            continue
-        aff_raw = row.get("affected_steps")
-        affected, err = _parse_int_list_field(aff_raw, "affected_steps")
-        if err:
-            errors.append(f"Propagation row {i}: {err}")
-            continue
-        if not affected:
-            continue
-        conf = _strip_optional_str(row.get("confidence")) or "medium"
-        if conf not in CONFIDENCE_LEVELS:
-            errors.append(f"Propagation row {i}: invalid confidence")
-            continue
-        out.append(
-            {
-                "source_step": source_step,
-                "source_primitive": sp,
-                "source_subtype": sst,
-                "affected_steps": affected,
-                "confidence": conf,
-            }
-        )
-    return out, errors
 
 
 def _file_version(path: str) -> float:
@@ -1444,33 +1337,307 @@ def _document_for_episode(annotation_rows: dict[str, dict[str, Any]], episode_id
     return _coerce_loaded_document(row, episode_id)
 
 
-def _build_looping_payload(present: bool, steps_raw: str, pattern: str, confidence: str) -> dict[str, Any]:
-    out: dict[str, Any] = {"present": bool(present)}
-    if not present:
-        return out
-    steps, _ = _parse_int_list_field(steps_raw, "steps")
-    if steps:
-        out["steps"] = steps
-    pat = (pattern or "").strip()
-    if pat:
-        out["pattern"] = pat
-    if confidence in CONFIDENCE_LEVELS:
-        out["confidence"] = confidence
-    return out
+def _flag_key(episode_id: str, prefill: dict[str, Any]) -> str:
+    """Key suffix for the checkboxes. It changes on each prefill so they take the new values."""
+    return f"{episode_id}::prefill{prefill['count']}" if prefill else episode_id
 
 
-def _build_external_system_payload(
-    present: bool, explanation: str, confidence: str,
-) -> dict[str, Any]:
-    out: dict[str, Any] = {"present": bool(present)}
-    if not present:
-        return out
-    expl = (explanation or "").strip()
-    if expl:
-        out["explanation"] = expl
-    if confidence in CONFIDENCE_LEVELS:
-        out["confidence"] = confidence
-    return out
+def _render_label_editor(
+    selected_episode: str,
+    doc: dict[str, Any],
+    *,
+    max_step: int,
+    prefill: dict[str, Any],
+    compact: bool,
+) -> tuple[dict[str, Any], list[str]]:
+    """Render the label widgets. Return the label record and its validation errors."""
+    flag_key = _flag_key(selected_episode, prefill)
+    is_failure = st.checkbox("Failure trace (`is_failure_trace`)", value=bool(prefill.get("is_failure_trace", doc.get("is_failure_trace"))), key=f"fail::{flag_key}")
+    trace_id_override = st.text_input(
+        "`trace_id` (defaults to episode id)",
+        value=str(doc.get("trace_id") or selected_episode),
+        key=f"tid::{selected_episode}",
+    )
+
+    tab_steps, tab_prop, tab_loop, tab_ext, tab_preview = st.tabs(
+        ["Step-level", "Propagation", "Looping", "External system", "JSON preview"]
+    )
+
+    with tab_steps:
+        edited_step_rows = _render_step_labels_editor(
+            selected_episode,
+            doc.get("step_labels") or [],
+            max_step=max_step,
+            compact=compact,
+        )
+
+    with tab_prop:
+        edited_prop_rows = _render_propagation_editor(
+            selected_episode,
+            doc.get("propagation_events") or [],
+            max_step=max_step,
+            compact=compact,
+        )
+
+    with tab_loop:
+        loop = doc.get("looping") or {"present": False}
+        st.caption(TRAJECTORY_LABEL_DEFINITIONS["looping"])
+        loop_present = st.checkbox("Looping present", value=bool(prefill.get("looping.present", loop.get("present"))), key=f"loop_p::{flag_key}")
+        loop_steps = st.text_input(
+            "Looping steps (comma-separated)",
+            value=", ".join(str(s) for s in (loop.get("steps") or [])),
+            key=f"loop_s::{selected_episode}",
+        )
+        loop_pattern = st.text_input(
+            "Looping pattern (free text; common values below)",
+            value=str(loop.get("pattern") or ""),
+            key=f"loop_pat::{selected_episode}",
+            help=LOOPING_PATTERN_EXAMPLES,
+        )
+        loop_conf = st.selectbox(
+            "Looping confidence",
+            CONFIDENCE_LEVELS,
+            index=CONFIDENCE_LEVELS.index(loop["confidence"]) if loop.get("confidence") in CONFIDENCE_LEVELS else 1,
+            key=f"loop_conf::{selected_episode}",
+        )
+
+    with tab_ext:
+        ext = doc.get("external_system") or {"present": False}
+        st.caption(TRAJECTORY_LABEL_DEFINITIONS["external_system"])
+        ext_present = st.checkbox(
+            "External system factor present",
+            value=bool(prefill.get("external_system.present", ext.get("present"))),
+            key=f"ext_p::{flag_key}",
+        )
+        ext_explanation = st.text_area(
+            "External system explanation",
+            value=str(ext.get("explanation") or ""),
+            height=80,
+            key=f"ext_expl::{selected_episode}",
+        )
+        ext_conf = st.selectbox(
+            "External system confidence",
+            CONFIDENCE_LEVELS,
+            index=CONFIDENCE_LEVELS.index(ext["confidence"]) if ext.get("confidence") in CONFIDENCE_LEVELS else 1,
+            key=f"ext_conf::{selected_episode}",
+        )
+
+    notes = st.text_area("Trajectory notes (`notes`)", value=str(doc.get("notes") or ""), height=100, key=f"notes::{selected_episode}")
+
+    sl, e_step = step_labels_from_rows(edited_step_rows)
+    pe, e_prop = propagation_from_rows(edited_prop_rows)
+    loop_final = build_looping_payload(loop_present, loop_steps, loop_pattern, loop_conf)
+    ext_final = build_external_system_payload(ext_present, ext_explanation, ext_conf)
+    val_errors = e_step + e_prop + validate_failure_root_causes(sl, is_failure=is_failure)
+
+    with tab_preview:
+        preview_doc = {
+            "schema_version": SCHEMA_VERSION,
+            "trace_id": trace_id_override.strip() or selected_episode,
+            "episode_id": selected_episode,
+            "is_failure_trace": is_failure,
+            "step_labels": sl,
+            "propagation_events": pe,
+            "looping": loop_final,
+            "external_system": ext_final,
+            "notes": notes.strip(),
+        }
+        if val_errors:
+            st.error("Fix validation errors before save:\n" + "\n".join(val_errors))
+        st.json(preview_doc, expanded=True)
+
+    out_row = {"annotation_key": selected_episode, **preview_doc}
+    return out_row, val_errors
+
+
+# Shown as the subtype or tag when the consensus has none. It is not a valid
+# label, so the record cannot be saved until the annotator picks one.
+UNRESOLVED = "(choose one)"
+
+LOW_AGREEMENT = 0.66
+
+
+@st.cache_resource
+def load_prelabels(path: str, version: float = 0.0) -> list[dict[str, Any]]:
+    with Path(path).open("r", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _prelabeled_ids(files: list[Path]) -> set[str]:
+    """Episodes with at least one valid pre-label in these run files."""
+    return {
+        str(r["episode_id"])
+        for path in files
+        for r in load_prelabels(str(path), _file_version(str(path)))
+        if r["status"] == "valid"
+    }
+
+
+def _prelabel_settings(default_folder: Path) -> tuple[str | None, bool, set[str] | None]:
+    """Sidebar settings.
+
+    Returns the run file (None when Off), the reveal setting, and the episodes to
+    keep (None for all). Filtering never shows a label.
+    """
+    st.subheader("Pre-labels")
+    mode = st.selectbox(
+        "Pre-labels",
+        ("Off", "Show"),
+        help="Show labels proposed by LLMs. Keep this Off for blind labeling.",
+    )
+    if mode == "Off":
+        return None, False, None
+    folder = Path(st.text_input("Pre-label folder", str(default_folder))).expanduser()
+    files = sorted(folder.glob("*.jsonl")) if folder.is_dir() else []
+    reveal_after_save = st.checkbox(
+        "Reveal after first save",
+        help="Label and save without seeing the pre-labels. They appear after the save.",
+    )
+    if not files:
+        st.caption(f"No run files in `{folder}`. Create one with `scripts/prelabel_traces.py`.")
+        return None, reveal_after_save, None
+    only_prelabeled = st.checkbox(
+        "Only pre-labeled episodes",
+        help="Uses the chosen run, or every run in the folder until you choose one. "
+        "This does not show the pre-labels.",
+    )
+    # Nothing is preselected, so there is time to set "Reveal after first save".
+    chosen = st.selectbox(
+        "Pre-label run",
+        files,
+        index=None,
+        format_func=lambda p: p.stem,
+        placeholder="Choose a run to show its pre-labels",
+    )
+    keep = _prelabeled_ids([chosen] if chosen else files) if only_prelabeled else None
+    return (str(chosen) if chosen else None), reveal_after_save, keep
+
+
+def _apply_consensus(prefill_key: str, episode_id: str, consensus: dict[str, Any]) -> None:
+    """Copy the consensus into the editor. Fields without a single value stay open."""
+    state = st.session_state
+    proposed = proposal(consensus)
+    previous = state.get(prefill_key) or {}
+    flag_key = _flag_key(episode_id, previous)
+    prefill: dict[str, Any] = {"count": previous.get("count", 0) + 1}
+    for name, widget in (
+        ("is_failure_trace", "fail"),
+        ("looping.present", "loop_p"),
+        ("external_system.present", "ext_p"),
+    ):
+        current = bool(state.get(f"{widget}::{flag_key}", False))
+        prefill[name] = current if proposed[name] is None else proposed[name]
+    state[prefill_key] = prefill
+
+    rows: list[dict[str, Any]] = []
+    if proposed["root_cause_step"] is not None:
+        row = _empty_step_row()
+        primitive = proposed["primitive"] or consensus["fields"]["primitive"]["options"][0]
+        subtype = proposed["subtype"] or UNRESOLVED
+        tag = proposed["tag"]
+        if tag is None:
+            tag = UNRESOLVED if proposed["subtype"] else ""
+        row.update(
+            step=proposed["root_cause_step"],
+            primitive=primitive,
+            subtype=subtype,
+            tag=tag,
+            is_root_cause=True,
+        )
+        rows.append(row)
+    state[f"sl::{episode_id}::rows"] = rows
+    _bump_editor_rev(f"sl::{episode_id}::rev")
+
+
+def _consensus_rows(consensus: dict[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
+    """Table rows for the panel, and a line for each field that needs a closer look."""
+    rows, flagged = [], []
+    for name, vote in consensus["fields"].items():
+        if vote["status"] == "no_votes":
+            value, note = "none", ""
+        elif vote["status"] == "tied":
+            value, note = " / ".join(str(o) or "no tag" for o in vote["options"]), "TIED"
+        else:
+            value = "no tag" if vote["value"] == "" else str(vote["value"])
+            note = "LOW" if vote["agreement"] < LOW_AGREEMENT else ""
+        if note:
+            flagged.append(f"- {name} ({note.lower()}): {value}, {vote['votes']} of {vote['voters']}")
+        rows.append(
+            {
+                "field": name,
+                "consensus": value,
+                "agreement": f"{vote['votes']} of {vote['voters']}" if vote["options"] else "",
+                "check": note,
+            }
+        )
+    return rows, flagged
+
+
+def _render_prelabel_panel(
+    records: list[dict[str, Any]],
+    consensus: dict[str, Any] | None,
+    trace: dict[str, Any],
+    prefill_key: str,
+    episode_id: str,
+) -> None:
+    st.markdown("**Pre-labels**")
+    if consensus is None:
+        st.caption("This run has no pre-labels for this episode.")
+        return
+    if any(r.get("trace_sha256") != trace_sha256(trace) for r in records):
+        st.warning("The trace changed after this run. The pre-labels may not match it.")
+    if consensus["models_without_valid_output"]:
+        st.caption(f"No valid output from: {', '.join(consensus['models_without_valid_output'])}")
+    if not consensus["valid_outputs"]:
+        return
+
+    st.caption(
+        f"Run `{consensus['run_id']}`. Valid outputs: {consensus['valid_outputs']}. "
+        "These are model guesses. Check them against the trace."
+    )
+    rows, flagged = _consensus_rows(consensus)
+    if flagged:
+        st.warning("Models disagree on:\n" + "\n".join(flagged))
+    if consensus["valid_outputs"] == 1:
+        st.caption("Only one model output, so agreement means nothing here.")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    if consensus["fields"]["root_cause_step"]["within_one_step"]:
+        st.caption("All root-cause steps are within 1 step of the most common one.")
+
+    proposed = proposal(consensus)
+    st.button(
+        "Use as starting point",
+        key=f"use_prelabel::{episode_id}",
+        on_click=_apply_consensus,
+        args=(prefill_key, episode_id, consensus),
+        help="Replaces the step labels in the editor. Nothing is saved until you save.",
+    )
+    if proposed["is_failure_trace"] is not False and proposed["root_cause_step"] is None:
+        st.caption("No single root-cause step, so none will be copied. Add it yourself.")
+    elif proposed["root_cause_step"] is not None and None in (
+        proposed["primitive"],
+        proposed["subtype"],
+        proposed["tag"],
+    ):
+        st.caption("Some label fields have no usable consensus. You must choose them before saving.")
+
+    for r in records:
+        title = f"{model_name(r)}, sample {r['sample_index']}"
+        with st.expander(title if r["status"] == "valid" else f"{title} (invalid)"):
+            if r["status"] != "valid":
+                st.caption("; ".join(r.get("errors") or ["The output was not a valid label."]))
+                continue
+            label = r["label"]
+            st.markdown(f"**Failure trace:** {'yes' if label['is_failure_trace'] else 'no'}")
+            for sl in label["step_labels"]:
+                name = " / ".join(x for x in (sl["primitive"], sl["subtype"], sl.get("tag")) if x)
+                role = " (root cause)" if sl["is_root_cause"] else ""
+                st.markdown(f"**Step {sl['step']}: {name}**{role}, confidence {sl['confidence']}")
+                st.text(sl.get("explanation") or "")
+            st.json(
+                {k: label[k] for k in ("propagation_events", "looping", "external_system", "notes")},
+                expanded=False,
+            )
 
 
 def main() -> None:
@@ -1516,6 +1683,11 @@ def main() -> None:
         intercode_root = Path(intercode_root_input).expanduser() if intercode_root_input.strip() else None
         if intercode_root_input.strip() and not intercode_root.is_dir():
             st.caption("Path not found; gold SQL lookup will be skipped.")
+
+        st.divider()
+        prelabel_path, reveal_after_save, prelabeled_ids = _prelabel_settings(
+            Path("outputs") / (selected_run or "") / "prelabels"
+        )
 
         st.divider()
         st.subheader("Reset labels")
@@ -1570,6 +1742,8 @@ def main() -> None:
             continue
         if len(t.get("events", [])) < int(min_events):
             continue
+        if prelabeled_ids is not None and str(eid) not in prelabeled_ids:
+            continue
         filtered_ids.append(str(eid))
 
     st.write(f"Filtered episodes: **{len(filtered_ids)}**")
@@ -1577,7 +1751,13 @@ def main() -> None:
         st.warning("No episodes match current filters.")
         return
 
-    selected_episode = st.selectbox("Episode", filtered_ids, index=0)
+    # Stay on the same episode when a filter changes. Jumping to another one could
+    # show its pre-labels by accident.
+    if st.session_state.get("episode") in filtered_ids:
+        st.session_state["episode"] = st.session_state["episode"]
+    else:
+        st.session_state["episode"] = filtered_ids[0]
+    selected_episode = st.selectbox("Episode", filtered_ids, key="episode")
     trace = trace_by_id[selected_episode]
     events = trace.get("events", [])
     max_step = max((int(ev.get("step_index", 0)) for ev in events), default=0)
@@ -1634,97 +1814,39 @@ def main() -> None:
         for name, text in TRAJECTORY_LABEL_DEFINITIONS.items():
             st.markdown(f"- **{name}**: {text}")
 
-    is_failure = st.checkbox("Failure trace (`is_failure_trace`)", value=bool(doc.get("is_failure_trace")), key=f"fail::{selected_episode}")
-    trace_id_override = st.text_input(
-        "`trace_id` (defaults to episode id)",
-        value=str(doc.get("trace_id") or selected_episode),
-        key=f"tid::{selected_episode}",
+    prefill_key = f"prefill::{annotations_path}::{selected_episode}"
+    existing_row = annotation_rows.get(selected_episode)
+    seen_path = exposure_path(annotations_path)
+    shown_run_ids = load_exposures(seen_path).get(selected_episode, [])
+    reveal_now = bool(prelabel_path) and (
+        not reveal_after_save or assistance_mode(existing_row) in ("blind", "assisted")
     )
+    consensus: dict[str, Any] | None = None
+    editor_area = st.container()
+    if prelabel_path and not reveal_now:
+        st.info("Pre-labels stay hidden until you save your own labels for this episode.")
+    elif prelabel_path:
+        run_records = load_prelabels(prelabel_path, _file_version(prelabel_path))
+        records = [r for r in run_records if r["episode_id"] == selected_episode]
+        if records:
+            consensus = build_consensus(records, all_models={model_name(r) for r in run_records})
+        editor_area, panel_area = st.columns([3, 2])
+        with panel_area:
+            _render_prelabel_panel(records, consensus, trace, prefill_key, selected_episode)
+        if consensus and not consensus["valid_outputs"]:
+            consensus = None  # Nothing was proposed, so nothing was shown.
+        if consensus and consensus["run_id"] not in shown_run_ids:
+            record_exposure(seen_path, selected_episode, consensus["run_id"])
+            shown_run_ids = [*shown_run_ids, consensus["run_id"]]
 
-    tab_steps, tab_prop, tab_loop, tab_ext, tab_preview = st.tabs(
-        ["Step-level", "Propagation", "Looping", "External system", "JSON preview"]
-    )
-
-    with tab_steps:
-        edited_step_rows = _render_step_labels_editor(
+    with editor_area:
+        out_row, val_errors = _render_label_editor(
             selected_episode,
-            doc.get("step_labels") or [],
+            doc,
             max_step=max_step,
+            prefill=st.session_state.get(prefill_key) or {},
+            compact=reveal_now,
         )
-
-    with tab_prop:
-        edited_prop_rows = _render_propagation_editor(
-            selected_episode,
-            doc.get("propagation_events") or [],
-            max_step=max_step,
-        )
-
-    with tab_loop:
-        loop = doc.get("looping") or {"present": False}
-        st.caption(TRAJECTORY_LABEL_DEFINITIONS["looping"])
-        loop_present = st.checkbox("Looping present", value=bool(loop.get("present")), key=f"loop_p::{selected_episode}")
-        loop_steps = st.text_input(
-            "Looping steps (comma-separated)",
-            value=", ".join(str(s) for s in (loop.get("steps") or [])),
-            key=f"loop_s::{selected_episode}",
-        )
-        loop_pattern = st.text_input(
-            "Looping pattern (free text; common values below)",
-            value=str(loop.get("pattern") or ""),
-            key=f"loop_pat::{selected_episode}",
-            help=LOOPING_PATTERN_EXAMPLES,
-        )
-        loop_conf = st.selectbox(
-            "Looping confidence",
-            CONFIDENCE_LEVELS,
-            index=CONFIDENCE_LEVELS.index(loop["confidence"]) if loop.get("confidence") in CONFIDENCE_LEVELS else 1,
-            key=f"loop_conf::{selected_episode}",
-        )
-
-    with tab_ext:
-        ext = doc.get("external_system") or {"present": False}
-        st.caption(TRAJECTORY_LABEL_DEFINITIONS["external_system"])
-        ext_present = st.checkbox(
-            "External system factor present",
-            value=bool(ext.get("present")),
-            key=f"ext_p::{selected_episode}",
-        )
-        ext_explanation = st.text_area(
-            "External system explanation",
-            value=str(ext.get("explanation") or ""),
-            height=80,
-            key=f"ext_expl::{selected_episode}",
-        )
-        ext_conf = st.selectbox(
-            "External system confidence",
-            CONFIDENCE_LEVELS,
-            index=CONFIDENCE_LEVELS.index(ext["confidence"]) if ext.get("confidence") in CONFIDENCE_LEVELS else 1,
-            key=f"ext_conf::{selected_episode}",
-        )
-
-    notes = st.text_area("Trajectory notes (`notes`)", value=str(doc.get("notes") or ""), height=100, key=f"notes::{selected_episode}")
-
-    sl, e_step = step_labels_from_rows(edited_step_rows)
-    pe, e_prop = propagation_from_rows(edited_prop_rows)
-    loop_final = _build_looping_payload(loop_present, loop_steps, loop_pattern, loop_conf)
-    ext_final = _build_external_system_payload(ext_present, ext_explanation, ext_conf)
-    val_errors = e_step + e_prop + validate_failure_root_causes(sl, is_failure=is_failure)
-
-    with tab_preview:
-        preview_doc = {
-            "schema_version": SCHEMA_VERSION,
-            "trace_id": trace_id_override.strip() or selected_episode,
-            "episode_id": selected_episode,
-            "is_failure_trace": is_failure,
-            "step_labels": sl,
-            "propagation_events": pe,
-            "looping": loop_final,
-            "external_system": ext_final,
-            "notes": notes.strip(),
-        }
-        if val_errors:
-            st.error("Fix validation errors before save:\n" + "\n".join(val_errors))
-        st.json(preview_doc, expanded=True)
 
     col_save, col_hint = st.columns([1, 2])
     with col_save:
@@ -1736,28 +1858,27 @@ def main() -> None:
         if val_errors:
             st.error("Not saved:\n" + "\n".join(val_errors))
         else:
-            for ev in pe:
+            for ev in out_row["propagation_events"]:
                 if len(ev.get("affected_steps") or []) < 2:
                     st.warning(
                         f"Propagation from step {ev.get('source_step')}: affected_steps has fewer than 2 steps. "
                         "Instructions recommend ≥2 downstream steps; saving anyway."
                     )
-            out_row = {
-                "annotation_key": selected_episode,
-                "schema_version": SCHEMA_VERSION,
-                "trace_id": trace_id_override.strip() or selected_episode,
-                "episode_id": selected_episode,
-                "is_failure_trace": bool(is_failure),
-                "step_labels": sl,
-                "propagation_events": pe,
-                "looping": loop_final,
-                "external_system": ext_final,
-                "notes": notes.strip(),
-            }
+            out_row["assistance"] = build_assistance(
+                out_row,
+                existing=existing_row,
+                shown_run_ids=shown_run_ids,
+                run_id=consensus["run_id"] if consensus else None,
+                consensus=consensus,
+                used_as_starting_point=prefill_key in st.session_state,
+            )
             annotation_rows[selected_episode] = out_row
             save_annotations(annotations_path, annotation_rows)
+            st.session_state.pop(prefill_key, None)
             st.success("Saved.")
             st.cache_resource.clear()
+            if prelabel_path and not reveal_now:
+                st.rerun()  # The blind version is on disk, so the pre-labels may now appear.
 
     st.divider()
     st.subheader("Trajectory")
