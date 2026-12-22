@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+llm = ["anthropic>=2.24", "openai>=3.74", "pyyaml>=6.0"]
 intercode = ["mysql-connector-python>=8.0"]
 dev = ["pytest>=8.0"]
 

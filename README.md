@@ -100,6 +100,42 @@ To add another dataset, write an adapter in `src/tracemark/datasets/` that subcl
 
 The label taxonomy is defined in `src/tracemark/ontology.py` and described in [docs/LABELING.md](docs/LABELING.md).
 
+## LLM pre-labels
+
+One or more LLMs can propose labels before a human reviews them. This is optional. Install the extra packages first:
+
+```bash
+pip install -e ".[llm]"
+cp prelabel_config.example.yaml prelabel_config.yaml
+export ANTHROPIC_API_KEY=...   # and/or OPENAI_API_KEY
+```
+
+Edit `prelabel_config.yaml`. You must set `guide_path` to a labeling guide. You can write your own or use [docs/labeling_guide_v0.1_tool.md](docs/labeling_guide_v0.1_tool.md). API keys are read only from the environment. Never put them in the config.
+
+```bash
+python scripts/prelabel_traces.py \
+  --input outputs/crmarena/normalized.jsonl \
+  --config prelabel_config.yaml \
+  --output outputs/crmarena/prelabels/run_001.jsonl \
+  --limit 5
+```
+
+This prints the plan and an estimated cost. It sends nothing. Add `--yes` to send the traces to the models in the config. Replies are cached, so running the same command again costs nothing.
+
+To measure agreement between models:
+
+```bash
+python -m tracemark.prelabel.aggregate --input outputs/crmarena/prelabels/run_001.jsonl
+```
+
+The UI hides everything about pre-labels by default, so normal labeling stays blind. To review pre-labels, start the app with the `--prelabels` flag. The extra `--` before it is needed.
+
+```bash
+python -m streamlit run scripts/annotation_ui.py --server.address localhost -- --prelabels
+```
+
+Then set **Pre-labels** to **Show** in the sidebar and choose a run. The setting still starts at **Off**. See [docs/LABELING.md](docs/LABELING.md#llm-pre-labels) for how blind and assisted labels are kept apart.
+
 ## Splitting work between annotators
 
 `scripts/split_golden_manifest.py` splits an episode manifest into two halves. `scripts/filter_normalized_by_manifest.py` filters a trace file down to the episodes in one manifest. The workflow is in [docs/LABELING.md](docs/LABELING.md).

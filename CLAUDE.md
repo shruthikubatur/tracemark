@@ -9,9 +9,12 @@ A local Streamlit tool for labeling failures in AI agent trajectories. Annotator
 - `src/tracemark/intercode/`: optional InterCode SQL helpers used by the UI.
 - `src/tracemark/schema/`: the trace schema (pydantic). `datasets/`: adapters for CRMArena and tau-bench, registered in `datasets/__init__.py`.
 - `scripts/normalize_traces.py`: converts raw results into `normalized.jsonl`. `scripts/download_crmarena_results.py`: fetches CRMArena results stored in Git LFS.
+- `src/tracemark/labels.py`: label document shape and validation, shared by the UI and the pre-label parser.
+- `src/tracemark/prelabel/`, `scripts/prelabel_traces.py`: optional LLM pre-labels (`.[llm]` extra). Only the script calls APIs, and only with `--yes`. Tests use `FakeProvider`. The UI shows pre-label controls only when started with `-- --prelabels`.
 - `scripts/split_golden_manifest.py`, `scripts/filter_normalized_by_manifest.py`: split work between annotators.
 - `examples/normalized.jsonl`: two synthetic traces. The UI loads these when `outputs/` has no runs.
 - `docs/LABELING.md`: labeling workflow and taxonomy descriptions.
+- `docs/labeling_guide_v0.1_tool.md`: how to choose a label. Annotators and the pre-label models both use it. Any edit changes the prompt, so cached pre-labels no longer apply.
 - Input format: see "Input format" in `README.md`.
 
 ## Commands

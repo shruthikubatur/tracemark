@@ -6,6 +6,7 @@ __pycache__/
 *.egg-info/
 outputs/
 data/
+prelabel_config.yaml
 
 # Claude Code personal files
 CLAUDE.local.md

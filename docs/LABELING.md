@@ -187,6 +187,73 @@ Propagation source primitives are **Boundary**, **State**, or **Decision** (any 
 
 ---
 
+## LLM pre-labels
+
+Pre-labels are guesses from LLMs. They live in `outputs/<run>/prelabels/`, apart from human labels. They never change a human label file. See the main [README.md](../README.md#llm-pre-labels) for how to create them.
+
+### What the model sees
+
+The model gets your guide, the taxonomy and one trace. The trace includes the goal, steps, observations, tool arguments, thoughts, outcome and metadata. For CRMArena and tau-bench the metadata includes the reward and the correct answer, because the UI shows them to annotators too. File paths and row numbers are left out.
+
+Long fields are shortened to fit `max_trace_chars`. The `truncated_fields` entry in each record lists what was cut.
+
+### How the consensus works
+
+- Each valid model output has one vote per field. The most common value wins.
+- The root-cause step is the earliest step that the model marked as a root cause.
+- Primitive, subtype and tag are compared only between outputs that chose the winning step.
+- Ties are marked as tied, and all options are kept.
+- With `samples_per_model` above 1, each sample has a vote. The "model pairs" column in the report compares only different models.
+- One output always agrees with itself. The report skips traces with fewer than two votes.
+
+### Working blind
+
+Start the app the normal way. Without the `--prelabels` flag there are no pre-label controls, and nothing is loaded or shown.
+
+The flag prevents accidents and curiosity. It is not a lock. Anyone can add the flag or open the run files directly. For a blind study, do not give annotators the `prelabels/` folder.
+
+The sections below need the flag:
+
+```bash
+python -m streamlit run scripts/annotation_ui.py --server.address localhost -- --prelabels
+```
+
+To measure how pre-labels change your labels, choose **Show**, tick **Reveal after first save**, and then choose a run. Label and save. The pre-labels appear after the save, and you may revise.
+
+### Finding pre-labeled episodes
+
+Choose **Show** and tick **Only pre-labeled episodes**. The episode list then keeps only episodes with a valid pre-label. It uses the chosen run, or every run in the folder until you choose one. The filter does not show any labels, so it is safe to use with **Reveal after first save**.
+
+### Working with pre-labels
+
+Choose **Show** and pick a run. The panel shows the consensus and each model's labels and reasons. **Use as starting point** copies the consensus into the editor. It replaces the step labels there. Tied fields stay open, and you must choose a value before you can save. Explanations are not copied. Write your own.
+
+### The `assistance` block
+
+Each saved label records how it was made:
+
+| Key | Meaning |
+|---|---|
+| `mode` | `blind` or `assisted` |
+| `prior_mode` | `unknown` if the record was first saved before this feature existed |
+| `prelabel_run_id` | The run that was shown |
+| `used_as_starting_point` | True if the consensus was copied into the editor |
+| `per_field` | How each field compares with the consensus, see below |
+| `version_before_assistance` | The full record as it was before pre-labels were shown |
+
+Values in `per_field`:
+
+- `accepted`: same value as the consensus. This does not prove that the annotator relied on it.
+- `edited`: a different value.
+- `rejected`: the consensus had a value and the annotator left it empty.
+- `added`: the consensus had no single value, for example because of a tie.
+
+Records without this block are from older files. Treat them as unknown, not blind.
+
+Once pre-labels were shown for an episode, its label counts as assisted, even if you switch back to **Off**. The tool remembers this in `<label file>.exposure.jsonl`, next to the label file. Resetting the label file does not clear it. Give each annotator their own label file, or one person's exposure will mark another person's labels.
+
+---
+
 ## What to commit vs what to share
 
 ### Default in this repo
