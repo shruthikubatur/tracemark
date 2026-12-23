@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from tracemark.aids.view import aid_trace_sha256
+from tracemark.aids.view import aid_trace_sha256, trace_facts
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP = REPO_ROOT / "scripts" / "annotation_ui.py"
@@ -33,7 +33,10 @@ def _write_aids(**extra) -> None:
         "status": "valid",
         "provenance": {"model": "m", "model_version": "m-1", "prompt_version": "aids_v1"},
         "segments": [{"start_step": steps[0], "end_step": steps[-1], "summary": NOTE}],
-        "changes": [],
+        "changes": [
+            {"step": s, "note": "The tool returned a value."}
+            for s in sorted(trace_facts(trace).tool_steps)
+        ],
         "links": [],
         "truncated_fields": [],
         **extra,
@@ -115,7 +118,7 @@ def test_a_label_saved_before_opening_is_marked() -> None:
     [
         {"trace_sha256": "old"},
         {"status": "rejected"},
-        {"changes": [{"step": 0, "note": "The agent made a mistake."}]},
+        {"links": [{"step": 1, "source_step": 0, "item": "mistake"}]},
     ],
 )
 def test_unusable_aids_are_not_shown(change) -> None:

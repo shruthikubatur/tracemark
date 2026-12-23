@@ -261,8 +261,8 @@ Reading aids are neutral notes from an LLM. They live in `outputs/<run>/aids/`, 
 ### What they contain
 
 - **Summary**: what happens in each run of consecutive steps.
-- **What changed**: steps where the environment or the task changes.
-- **Where information came from**: a step that uses information, and the earlier step it came from.
+- **What changed**: a note for every tool result, and for new user messages.
+- **Where information came from**: a step that uses information, and the earlier tool result it came from. A step with no link is not a sign of a problem. The LLM can miss links, and information from user messages is never linked.
 
 ### What the model sees
 
@@ -278,9 +278,11 @@ It only knows the field names listed in `src/tracemark/aids/view.py`. Add the na
 
 ### How aids are checked
 
-1. The structure must be right, and segments must cover every step.
-2. Label names and words that judge or hint are rejected. This includes everyday uses of words such as "state" and "error".
-3. A second LLM call reads only the notes and flags any that judge, contrast or hint.
+1. The structure must be right. Segments must cover every step, every tool result must have a note, and links must start at a tool result.
+2. Label names and words that judge or hint are rejected. This includes everyday uses of words such as "state" and "error". Words about the agent's own thinking, such as "thought", are rejected too.
+3. A second LLM call reads only the notes and flags any that judge, contrast or hint. It also flags notes that give the agent's own conclusions as facts.
+
+There is one exception to the word rule. A note may quote an exact status or stage value from the trace, such as 'Not Started'. Values with a label or judging word, such as 'Failed', are still rejected.
 
 A rejected aid is written again, up to three times in total. After that the trace has no aid. The checks reduce leaks. They cannot rule them out.
 

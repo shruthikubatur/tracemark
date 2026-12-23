@@ -25,7 +25,7 @@ from tracemark.aids.exposure import (
     load_aid_exposures,
     record_aid_exposure,
 )
-from tracemark.aids.view import aid_trace_sha256
+from tracemark.aids.view import aid_trace_sha256, trace_facts
 from tracemark.intercode.sql_eval import (
     MySQLConfig,
     check_mysql_connection,
@@ -1795,9 +1795,8 @@ def _usable_aid(path: str | None, trace: dict[str, Any]) -> dict[str, Any] | Non
     aid = load_aids(path, _file_version(path)).get(str(trace["episode_id"])) if path else None
     if aid is None or aid["status"] != "valid" or aid["trace_sha256"] != aid_trace_sha256(trace):
         return None
-    steps = {int(e.get("step_index", 0)) for e in trace.get("events") or []}
     notes = {key: aid[key] for key in ("segments", "changes", "links")}
-    return None if check_aids(notes, steps) else aid
+    return None if check_aids(notes, trace_facts(trace)) else aid
 
 
 def _escape_markdown(text: str) -> str:

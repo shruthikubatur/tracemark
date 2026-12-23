@@ -27,7 +27,11 @@ def aids(**extra: Any) -> dict[str, Any]:
             {"start_step": 0, "end_step": 1, "summary": "The agent went to the desk and took a cup."},
             {"start_step": 2, "end_step": 2, "summary": "The agent opened a drawer."},
         ],
-        "changes": [{"step": 1, "note": "The agent now holds cup 1."}],
+        "changes": [
+            {"step": 0, "note": "The agent went to desk 1, and a cup was listed."},
+            {"step": 1, "note": "The agent now holds cup 1."},
+            {"step": 2, "note": "The drawer is now open."},
+        ],
         "links": [{"step": 1, "source_step": 0, "item": "location of cup 1"}],
         **extra,
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -58,6 +59,56 @@ def check_input_path(path: Path) -> None:
                 f"{path} looks like raw data, a reference file or a label file. "
                 "Use the normalized.jsonl that annotators open."
             )
+
+
+# A quoted value right after a status or stage field, as in: Status = 'Not Started'
+_STATUS_VALUE = re.compile(
+    r"""(?:status|stage)\w*["']?\s*[:=]\s*(["'])([^"'\n]{1,40})\1""", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class TraceFacts:
+    """What the aid rules need to know about a trace."""
+
+    steps: frozenset[int]
+    tool_steps: frozenset[int]
+    status_values: frozenset[str]
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            # Keeps the field name beside its value.
+            yield from [f"{k}: '{v}'"] if isinstance(v, str) else []
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def trace_facts(trace: dict[str, Any]) -> TraceFacts:
+    events = trace.get("events") or []
+    tool_steps = {
+        int(e.get("step_index", 0))
+        for e in events
+        if e.get("observation")
+        and (
+            e.get("tool_name")
+            or e.get("tool_args")
+            or str(e.get("action_type") or "").startswith("tool")
+        )
+    }
+    values = {
+        m.group(2) for text in _strings(aid_view(trace)) for m in _STATUS_VALUE.finditer(text)
+    }
+    return TraceFacts(
+        steps=frozenset(int(e.get("step_index", 0)) for e in events),
+        tool_steps=frozenset(tool_steps),
+        status_values=frozenset(values),
+    )
 
 
 def _keys(value: Any) -> Iterator[str]:

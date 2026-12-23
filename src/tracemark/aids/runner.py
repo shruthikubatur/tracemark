@@ -17,7 +17,13 @@ from tracemark.aids.prompt import (
     check_prompt,
     write_prompt,
 )
-from tracemark.aids.view import SealedDataError, aid_trace_sha256, check_trace
+from tracemark.aids.view import (
+    SealedDataError,
+    TraceFacts,
+    aid_trace_sha256,
+    check_trace,
+    trace_facts,
+)
 from tracemark.llm.config import (
     ModelConfig,
     cost_lines,
@@ -61,13 +67,18 @@ def fake_aid(prompt: Prompt) -> str:
     """Placeholder aids that pass every check."""
     if prompt.prefix == CHECK_PROMPT:
         return json.dumps({"flagged": []})
-    steps = sorted({int(s) for s in re.findall(r'^\{"step": (\d+)', prompt.suffix, re.MULTILINE)})
+    lines = re.findall(r'^\{"step": .*$', prompt.suffix, re.MULTILINE)
+    events = [{**e, "step_index": e["step"]} for e in map(json.loads, lines)]
+    facts = trace_facts({"events": events})
     return json.dumps(
         {
             "segments": [
-                {"start_step": s, "end_step": s, "summary": "Placeholder summary."} for s in steps
+                {"start_step": s, "end_step": s, "summary": "Placeholder summary."}
+                for s in sorted(facts.steps)
             ],
-            "changes": [],
+            "changes": [
+                {"step": s, "note": "Placeholder note."} for s in sorted(facts.tool_steps)
+            ],
             "links": [],
         }
     )
@@ -83,7 +94,7 @@ class Job:
     model: ModelConfig
     prompt: Prompt
     trace_sha256: str
-    steps: frozenset[int]
+    facts: TraceFacts
     truncated_fields: tuple[dict[str, Any], ...]
 
     @property
@@ -130,8 +141,8 @@ def make_plan(
     for trace in traces:
         count += 1
         episode_id = str(trace["episode_id"])
-        steps = frozenset(int(e.get("step_index", 0)) for e in trace.get("events") or [])
-        if not steps:
+        facts = trace_facts(trace)
+        if not facts.steps:
             skipped[episode_id] = "trace has no events"
             continue
         try:
@@ -141,7 +152,7 @@ def make_plan(
             skipped[episode_id] = str(exc)
             continue
         job = Job(
-            episode_id, config.model, prompt, aid_trace_sha256(trace), steps, tuple(truncated)
+            episode_id, config.model, prompt, aid_trace_sha256(trace), facts, tuple(truncated)
         )
         jobs.append(job)
         stored = read_cache(cache_dir, job.cache_key)
@@ -149,7 +160,7 @@ def make_plan(
             continue
         if stored["status"] == "valid":
             # The word rules can get stricter later, so an old aid must pass them again.
-            usable = not check_aids(stored["aids"], set(steps))
+            usable = not check_aids(stored["aids"], facts)
         else:
             usable = not retry_rejected
         if usable:
@@ -204,7 +215,7 @@ def write_aids(provider: Provider, job: Job) -> dict[str, Any]:
         tokens_in += reply.input_tokens
         tokens_out += reply.output_tokens
         data, error = extract_object(reply.text)
-        errors = [error] if error else check_aids(data, set(job.steps))
+        errors = [error] if error else check_aids(data, job.facts)
         if not errors and data is not None:
             errors, more_in, more_out = _second_check(provider, data)
             tokens_in += more_in

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any
+from typing import Any, Collection
 
+from tracemark.aids.view import TraceFacts
 from tracemark.ontology import (
     LEGACY_PRIMITIVES,
     LEGACY_SUBTYPES,
@@ -45,6 +46,11 @@ _HINT_WORDS = r"""
     but yet however although though despite nonetheless nevertheless instead rather\ than
     contrary supposed too\ (?:early|late|soon) differ(?:s|ed|ent)?\ from actually
 """
+# Saying that something came from the agent's own thinking can mark an unsupported step.
+_SOURCE_WORDS = r"""
+    thoughts? thinking reason(?:ed|ing) assum\w* presum\w* guess\w* infer\w* recall\w*
+    believ\w* from\ memory own\ knowledge
+"""
 
 
 def _words(block: str) -> list[str]:
@@ -72,17 +78,36 @@ def _label_names() -> list[str]:
     return sorted({re.escape(_plain(n)) for n in names})
 
 
-_BANNED = re.compile(
-    r"\b(?:"
-    + "|".join(
-        [*_words(_LABEL_WORDS), *_words(_JUDGMENT_WORDS), *_words(_HINT_WORDS), *_label_names()]
-    )
-    + r")\b"
+def _any_of(*words: str) -> re.Pattern[str]:
+    return re.compile(r"\b(?:" + "|".join(words) + r")\b")
+
+
+_ALWAYS_BANNED = [
+    *_words(_LABEL_WORDS),
+    *_words(_JUDGMENT_WORDS),
+    *_words(_SOURCE_WORDS),
+    *_label_names(),
+]
+_ALWAYS = _any_of(*_ALWAYS_BANNED)
+_BANNED = _any_of(*_ALWAYS_BANNED, *_words(_HINT_WORDS))
+_QUOTED = re.compile(
+    r"""(?<!\w)(?:'([^']+)'|"([^"]+)"|\u2018([^\u2019]+)\u2019|\u201c([^\u201d]+)\u201d)(?!\w)"""
 )
 
 
-def banned_words(text: str) -> list[str]:
-    """Label-like, evaluative or hinting words in `text`, in order, without repeats."""
+def banned_words(text: str, status_values: Collection[str] = ()) -> list[str]:
+    """Label-like, evaluative or hinting words in `text`, in order, without repeats.
+
+    An exact status value from the trace may hold a hint word, such as 'Not Started', if it is
+    in quotes. A value with a label or judgment word, such as 'Failed', is still rejected.
+    """
+
+    def drop_status(match: re.Match[str]) -> str:
+        value = next(g for g in match.groups() if g is not None)
+        allowed = value in status_values and not _ALWAYS.search(_plain(value))
+        return " value " if allowed else match.group(0)
+
+    text = _QUOTED.sub(drop_status, text)
     return list(dict.fromkeys(m.group(0) for m in _BANNED.finditer(_plain(text))))
 
 
@@ -97,7 +122,7 @@ def aid_texts(aids: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _check_shape(data: Any, steps: set[int]) -> list[str]:
+def _check_shape(data: Any, steps: Collection[int]) -> list[str]:
     if not isinstance(data, dict) or set(data) != set(_SHAPE):
         return [f"use exactly these keys: {', '.join(_SHAPE)}"]
     errors = []
@@ -122,8 +147,9 @@ def _check_shape(data: Any, steps: set[int]) -> list[str]:
     return errors
 
 
-def _check_steps(data: dict[str, Any], steps: set[int]) -> list[str]:
+def _check_steps(data: dict[str, Any], facts: TraceFacts) -> list[str]:
     errors = []
+    steps = facts.steps
     covered: list[int] = []
     for i, seg in enumerate(data["segments"]):
         inside = [s for s in sorted(steps) if seg["start_step"] <= s <= seg["end_step"]]
@@ -137,20 +163,26 @@ def _check_steps(data: dict[str, Any], steps: set[int]) -> list[str]:
     noted = [c["step"] for c in data["changes"]]
     if noted != sorted(set(noted)):
         errors.append("changes must be in step order, with at most one note per step")
+    # Notes at every tool result, so that a gap cannot point to a step.
+    unnoted = sorted(facts.tool_steps - set(noted))
+    if unnoted:
+        errors.append(f"changes must have a note for every tool result. Add: {unnoted}")
     for i, link in enumerate(data["links"]):
         if link["source_step"] >= link["step"]:
             errors.append(f"links[{i}].source_step must be earlier than its step")
+        if link["source_step"] not in facts.tool_steps:
+            errors.append(f"links[{i}].source_step must be a step with a tool result")
     return errors
 
 
-def check_aids(data: Any, steps: set[int]) -> list[str]:
+def check_aids(data: Any, facts: TraceFacts) -> list[str]:
     """Return every reason to reject this aid. An empty list means it passed."""
-    errors = _check_shape(data, steps)
+    errors = _check_shape(data, facts.steps)
     if errors:
         return errors
-    errors = _check_steps(data, steps)
+    errors = _check_steps(data, facts)
     for place, text in aid_texts(data):
-        found = banned_words(text)
+        found = banned_words(text, facts.status_values)
         if found:
             errors.append(f"{place} uses words that are not allowed: {', '.join(found)}")
     return errors
