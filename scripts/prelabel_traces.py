@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from tracemark.prelabel.providers import ProviderError  # noqa: E402
+from tracemark.llm.providers import ProviderError  # noqa: E402
 from tracemark.prelabel.runner import (  # noqa: E402
     ConfigError,
     check_output,

@@ -254,6 +254,60 @@ Once pre-labels were shown for an episode, its label counts as assisted, even if
 
 ---
 
+## Reading aids
+
+Reading aids are neutral notes from an LLM. They live in `outputs/<run>/aids/`, apart from traces and labels. See the main [README.md](../README.md#reading-aids) for how to create them.
+
+### What they contain
+
+- **Summary**: what happens in each run of consecutive steps.
+- **What changed**: a note for every tool result, and for new user messages.
+
+Aids do not say where a step got its information. A step with no source would stand out, and that could point to a failure step. Older aids files may hold such links. The UI does not show them.
+
+### What the model sees
+
+The model gets the goal and the steps: actions, tool arguments, observations, thoughts and state snapshots. It never gets the outcome, reward, correct answer or metadata.
+
+The script refuses:
+
+- files in `data/raw` or `data/private`, and label or pre-label files
+- traces with a known reference field, such as `mistake_step`
+- traces whose reasoning stops partway, because the cutoff can mark the failure step
+
+It only knows the field names listed in `src/tracemark/aids/view.py`. Add the names used by each new dataset.
+
+### How aids are checked
+
+1. The structure must be right. Segments must cover every step, and every tool result must have a note.
+2. Label names and words that judge or hint are rejected. This includes everyday uses of words such as "state" and "error". Words about the agent's own thinking, such as "thought", are rejected too.
+3. A second LLM call reads only the notes and flags any that judge, contrast or hint. It also flags notes that give the agent's own conclusions as facts.
+
+There is one exception to the word rule. A note may quote an exact status or stage value from the trace, such as 'Not Started'. Values with a label or judging word, such as 'Failed', are still rejected.
+
+A rejected aid is written again, up to three times in total. After that the trace has no aid. The checks reduce leaks. They cannot rule them out.
+
+### What each label records
+
+Each saved label has a `reading_aids` block:
+
+| Key | Meaning |
+|---|---|
+| `setting` | `on` or `off` when the label was saved |
+| `available` | True if a usable aid was on screen at the save |
+| `shown` | True if the panel was ever on screen for this episode, even closed |
+| `opened` | True if the annotator ever opened the panel for this episode |
+| `aid_id`, `provenance` | Which aid it was, with its model and prompt version |
+| `label_saved_before_opening` | True if a label was already saved when the aid was first opened |
+
+`shown` and `opened` stay true after aids are turned off. The tool remembers them in `<label file>.aids_exposure.jsonl`. Give each annotator their own label file. Labels without this block are from older versions.
+
+The `assistance` block covers pre-labels only. A label can be `blind` there and still have used reading aids.
+
+To compare labels with and without aids, assign the setting by trace or by annotator. If annotators choose it themselves, the comparison is confounded. Also report how many traces have no aid, because those traces may differ from the rest.
+
+---
+
 ## What to commit vs what to share
 
 ### Default in this repo

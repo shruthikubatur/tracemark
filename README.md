@@ -136,6 +136,25 @@ python -m streamlit run scripts/annotation_ui.py --server.address localhost -- -
 
 Then set **Pre-labels** to **Show** in the sidebar and choose a run. The setting still starts at **Off**. See [docs/LABELING.md](docs/LABELING.md#llm-pre-labels) for how blind and assisted labels are kept apart.
 
+## Reading aids
+
+An LLM can write short, neutral notes that help annotators follow a long trace. The notes never suggest a label. This is optional and separate from pre-labels.
+
+```bash
+pip install -e ".[llm]"
+cp aids_config.example.yaml aids_config.yaml
+export ANTHROPIC_API_KEY=...
+python scripts/generate_aids.py \
+  --input outputs/crmarena/normalized.jsonl \
+  --config aids_config.yaml \
+  --output outputs/crmarena/aids/aids_001.jsonl \
+  --limit 5
+```
+
+This prints the plan and an estimated cost. Add `--yes` to send the traces. Each trace is generated once and cached.
+
+In the UI, turn on **Reading aids** in the sidebar. The setting starts off in every session. See [docs/LABELING.md](docs/LABELING.md#reading-aids) for the rules and for what each label records.
+
 ## Splitting work between annotators
 
 `scripts/split_golden_manifest.py` splits an episode manifest into two halves. `scripts/filter_normalized_by_manifest.py` filters a trace file down to the episodes in one manifest. The workflow is in [docs/LABELING.md](docs/LABELING.md).

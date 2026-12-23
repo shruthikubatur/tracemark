@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from tracemark.llm.providers import Prompt, Provider, extract_object, retry_prompt
 from tracemark.labels import (
     build_external_system_payload,
     build_looping_payload,
@@ -15,8 +15,6 @@ from tracemark.labels import (
     validate_failure_root_causes,
 )
 from tracemark.ontology import CONFIDENCE_LEVELS
-from tracemark.prelabel.prompt import retry_prompt
-from tracemark.prelabel.providers import Prompt, Provider
 
 _REQUIRED_KEYS = (
     "is_failure_trace",
@@ -39,19 +37,6 @@ class LabelResult:
     output_tokens: int = 0
     stop_reason: str | None = None
     served_model: str | None = None
-
-
-def _extract_object(text: str) -> tuple[dict[str, Any] | None, str | None]:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None, "The reply does not contain a JSON object."
-    try:
-        value = json.loads(text[start : end + 1])
-    except json.JSONDecodeError as exc:
-        return None, f"The reply is not valid JSON: {exc}"
-    if not isinstance(value, dict):
-        return None, "The reply is not a JSON object."
-    return value, None
 
 
 def _is_int(value: Any) -> bool:
@@ -144,7 +129,7 @@ def parse_label(
     text: str, *, episode_id: str, valid_steps: set[int]
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Return (label document, []) or (None, errors)."""
-    data, error = _extract_object(text)
+    data, error = extract_object(text)
     if data is None:
         return None, [error or "The reply could not be read."]
     errors = _check_shape(data, valid_steps)

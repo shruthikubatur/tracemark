@@ -1,0 +1,19 @@
+# Copy this file to aids_config.yaml and edit it. The copy is gitignored.
+# API keys come only from ANTHROPIC_API_KEY and OPENAI_API_KEY. Never put them here.
+
+# Longest trace text to send, in characters. Long fields are shortened to fit.
+max_trace_chars: 200000
+
+# One model writes the aids and checks them.
+model:
+  # Use "fake" to try the workflow for free. Its aids are placeholders.
+  provider: anthropic
+  model: claude-opus-5-6
+  # The current Anthropic API rejects temperature, so it must be null.
+  temperature: null
+  effort: medium
+  # Thinking counts toward this limit, so leave room for it.
+  max_output_tokens: 16000
+  # US dollars per million tokens, used only for the estimate. Check current prices.
+  input_price_per_mtok: 4.00
+  output_price_per_mtok: 20.00
