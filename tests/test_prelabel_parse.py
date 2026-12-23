@@ -8,13 +8,14 @@ from prelabel_helpers import reply, step_label
 from tracemark.ontology import SUBTYPES_BY_PRIMITIVE, all_tags, validate_step_label
 from tracemark.prelabel.parse import parse_label, request_label
 from tracemark.prelabel.prompt import (
-    TraceTooLongError,
     build_prompt,
     render_trace,
     taxonomy_text,
     trace_view,
 )
-from tracemark.prelabel.providers import Completion, FakeProvider, Prompt
+from tracemark.llm.providers import Completion, FakeProvider, Prompt
+from tracemark.llm.trace_text import TraceTooLongError
+from tracemark.prelabel.runner import fake_label
 
 GOOD = step_label(1, "Boundary", "semantic", "goal_misinterpretation")
 PROMPT = Prompt("prefix ", "suffix")
@@ -110,7 +111,7 @@ def test_refusal_is_not_retried() -> None:
             self.prompts.append(prompt)
             return Completion(text="", stop_reason="refusal")
 
-    provider = Refuses()
+    provider = Refuses([])
     result = request_label(provider, PROMPT, episode_id="e1", valid_steps={1})
     assert result.status == "invalid"
     assert len(provider.prompts) == 1
@@ -165,7 +166,7 @@ def test_repeated_text_is_replaced_by_a_pointer() -> None:
 
 def test_default_fake_reply_is_valid() -> None:
     prompt, _ = build_prompt(_trace(), guide="Guide.")
-    label, errors = _parse(FakeProvider().complete(prompt).text)
+    label, errors = _parse(FakeProvider(fake_label).complete(prompt).text)
     assert errors == []
     sl = label["step_labels"][0]
     assert validate_step_label(primitive=sl["primitive"], subtype=sl["subtype"]) == []

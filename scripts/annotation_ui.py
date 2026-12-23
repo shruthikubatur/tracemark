@@ -18,6 +18,14 @@ EXAMPLE_TRACES = REPO_ROOT / "examples" / "normalized.jsonl"
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from tracemark.aids.check import check_aids
+from tracemark.aids.exposure import (
+    aid_exposure_path,
+    build_reading_aids,
+    load_aid_exposures,
+    record_aid_exposure,
+)
+from tracemark.aids.view import aid_trace_sha256
 from tracemark.intercode.sql_eval import (
     MySQLConfig,
     check_mysql_connection,
@@ -1644,6 +1652,192 @@ def _render_prelabel_panel(
             )
 
 
+def _render_trajectory(selected_episode: str, events: list[dict[str, Any]]) -> None:
+    st.subheader("Trajectory")
+    step_pick_options = _ordered_step_indices(events)
+    focus_widget_key = f"focus_step_pick::{selected_episode}"
+    traj_df_key = f"traj_df::{selected_episode}"
+    has_traj = bool(step_pick_options)
+    cur_focus = 0
+    if not step_pick_options:
+        st.info("This episode has no events.")
+    else:
+        st.caption(
+            "Choose **Focus step** from the dropdown, or select a **single row** in the trajectory table. "
+            "The **focus_here** column (●) only marks the current focus; it is not a control."
+        )
+        if focus_widget_key not in st.session_state:
+            st.session_state[focus_widget_key] = step_pick_options[0]
+
+        tcol1, tcol2, tcol3, tcol4 = st.columns(4)
+        show_full = tcol1.checkbox("Full observation/thought", value=False)
+        show_full_tool_args = tcol2.checkbox("Full tool args", value=False)
+        show_full_action_payload = tcol3.checkbox("Full action payload", value=False)
+        show_full_state = tcol4.checkbox("Full state snapshot", value=False)
+
+        cur_for_table = int(st.session_state[focus_widget_key])
+        event_rows = []
+        for ev in events:
+            s = int(ev.get("step_index", 0))
+            mark = "●" if s == cur_for_table else ""
+            snap = ev.get("state_snapshot") or {}
+            if show_full_state:
+                state_cell = _short_json(snap, n=8000) if snap else ""
+            else:
+                state_cell = _state_snapshot_summary(snap)
+            event_rows.append(
+                {
+                    "focus_here": mark,
+                    "step": s,
+                    "timestamp": ev.get("timestamp") or "",
+                    "action_type": ev.get("action_type") or "",
+                    "action": ev.get("action_name"),
+                    "tool": ev.get("tool_name"),
+                    "state": state_cell,
+                    "tool_args": ev.get("tool_args") if show_full_tool_args else _short_json(ev.get("tool_args")),
+                    "action_payload": ev.get("action_payload") if show_full_action_payload else _short_json(ev.get("action_payload")),
+                    "reward": ev.get("reward"),
+                    "step_outcome": ev.get("step_outcome") or "",
+                    "event_final_outcome": ev.get("final_outcome", ""),
+                    "event_goal": _short(ev.get("goal"), n=160) if not show_full else (ev.get("goal") or ""),
+                    "metadata": _event_metadata_summary(ev.get("metadata")),
+                    "terminal": ev.get("is_terminal"),
+                    "observation": ev.get("observation") if show_full else _short(ev.get("observation")),
+                    "thought": ev.get("agent_thought") if show_full else _short(ev.get("agent_thought")),
+                }
+            )
+        traj_df = pd.DataFrame(event_rows)
+        sel = st.dataframe(
+            traj_df,
+            use_container_width=True,
+            height=420,
+            on_select="rerun",
+            selection_mode="single-row",
+            key=traj_df_key,
+        )
+        if sel.selection.rows:
+            row_i = int(sel.selection.rows[0])
+            if 0 <= row_i < len(traj_df):
+                picked = int(traj_df.iloc[row_i]["step"])
+                # Must run before st.selectbox(..., key=focus_widget_key) — Streamlit forbids
+                # assigning that key after the widget is created.
+                st.session_state[focus_widget_key] = picked
+
+        st.selectbox(
+            "Focus step (full text / neighbor context)",
+            options=step_pick_options,
+            key=focus_widget_key,
+        )
+        cur_focus = int(st.session_state[focus_widget_key])
+
+    if has_traj:
+        j = _list_index_for_focus_step(events, cur_focus)
+        ev_full = _event_for_focus_step(events, cur_focus)
+        with st.expander("Full text at focus step", expanded=False):
+            st.markdown("**Observation**")
+            st.text(ev_full.get("observation") or "")
+            st.markdown("**Thought**")
+            st.text(ev_full.get("agent_thought") or "")
+
+        st.subheader("Step context")
+        step = cur_focus
+        left_col, right_col = st.columns(2)
+        prev_ev = events[j - 1] if j is not None and j > 0 else None
+        cur_ev = ev_full
+        next_ev = events[j + 1] if j is not None and 0 <= j + 1 < len(events) else None
+        with left_col:
+            st.markdown(f"**Step {step - 1} (previous)**")
+            st.json(prev_ev if prev_ev else {"info": "N/A"}, expanded=False)
+            st.markdown(f"**Step {step} (focus)**")
+            st.json(cur_ev if cur_ev else {"info": "N/A"}, expanded=False)
+        with right_col:
+            st.markdown(f"**Step {step + 1} (next)**")
+            st.json(next_ev if next_ev else {"info": "N/A"}, expanded=False)
+            if cur_ev and next_ev:
+                st.markdown("**Quick diff**")
+                st.write(
+                    {
+                        "action_change": f"{cur_ev.get('action_name')} -> {next_ev.get('action_name')}",
+                        "tool_change": f"{cur_ev.get('tool_name')} -> {next_ev.get('tool_name')}",
+                        "url_change": f"{(cur_ev.get('state_snapshot') or {}).get('url')} -> {(next_ev.get('state_snapshot') or {}).get('url')}",
+                    }
+                )
+
+
+def _aids_settings(folder: Path) -> tuple[bool, str | None]:
+    """Sidebar setting for this session: whether aids are on, and which file to use."""
+    st.subheader("Reading aids")
+    if not st.toggle(
+        "Reading aids",
+        key="reading_aids_on",
+        help="Neutral notes by an LLM that help you follow a long trace. Off at the start of "
+        "every session. Each saved label records this setting.",
+    ):
+        return False, None
+    files = sorted(folder.glob("*.jsonl")) if folder.is_dir() else []
+    if not files:
+        st.caption(f"No aids in `{folder}`. Create them with `scripts/generate_aids.py`.")
+        return True, None
+    if len(files) == 1:
+        return True, str(files[0])
+    return True, str(st.selectbox("Aids file", files, format_func=lambda p: p.stem))
+
+
+@st.cache_resource
+def load_aids(path: str, version: float = 0.0) -> dict[str, dict[str, Any]]:
+    with Path(path).open("r", encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    return {str(r["episode_id"]): r for r in rows}
+
+
+def _usable_aid(path: str | None, trace: dict[str, Any]) -> dict[str, Any] | None:
+    """The aid for this trace, if it passed, still matches the trace and still passes the rules."""
+    aid = load_aids(path, _file_version(path)).get(str(trace["episode_id"])) if path else None
+    if aid is None or aid["status"] != "valid" or aid["trace_sha256"] != aid_trace_sha256(trace):
+        return None
+    steps = {int(e.get("step_index", 0)) for e in trace.get("events") or []}
+    notes = {key: aid[key] for key in ("segments", "changes", "links")}
+    return None if check_aids(notes, steps) else aid
+
+
+def _escape_markdown(text: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|~$<>:])", r"\\\1", " ".join(text.split()))
+
+
+def _render_aids_panel(aid: dict[str, Any] | None, episode_id: str, seen_path: Path) -> None:
+    """The panel starts closed for every episode. Opening it is recorded."""
+    with st.container(border=True):
+        st.markdown(":blue[**Reading aids**]")
+        if aid is None:
+            st.caption("No reading aids for this episode.")
+            return
+        record_aid_exposure(seen_path, aid, "shown")
+        if not st.toggle("Open", key=f"aids_open::{episode_id}"):
+            return
+        record_aid_exposure(seen_path, aid, "opened")
+        st.caption("Written by an LLM. Not part of the trace, and may contain inaccuracies.")
+        if aid["truncated_fields"]:
+            st.caption("The LLM saw a shortened version of this trace. Long fields were cut.")
+        st.markdown(":blue[Summary]")
+        for seg in aid["segments"]:
+            first, last = seg["start_step"], seg["end_step"]
+            name = f"Step {first}" if first == last else f"Steps {first} to {last}"
+            st.markdown(f"**{name}.** {_escape_markdown(seg['summary'])}")
+        st.markdown(":blue[What changed]")
+        for change in aid["changes"]:
+            st.markdown(f"**Step {change['step']}.** {_escape_markdown(change['note'])}")
+        if not aid["changes"]:
+            st.caption("No notes.")
+        st.markdown(":blue[Where information came from]")
+        for link in aid["links"]:
+            st.markdown(
+                f"**Step {link['step']}** uses {_escape_markdown(link['item'])} "
+                f"from **step {link['source_step']}**."
+            )
+        if not aid["links"]:
+            st.caption("No notes.")
+
+
 def main() -> None:
     st.set_page_config(page_title="tracemark", layout="wide")
     st.title("tracemark: failure primitive labeling")
@@ -1687,6 +1881,9 @@ def main() -> None:
         intercode_root = Path(intercode_root_input).expanduser() if intercode_root_input.strip() else None
         if intercode_root_input.strip() and not intercode_root.is_dir():
             st.caption("Path not found; gold SQL lookup will be skipped.")
+
+        st.divider()
+        aids_on, aids_path = _aids_settings(Path("outputs") / (selected_run or "") / "aids")
 
         prelabel_path, reveal_after_save, prelabeled_ids = None, False, None
         if PRELABELS_FLAG in sys.argv[1:]:
@@ -1845,6 +2042,9 @@ def main() -> None:
             record_exposure(seen_path, selected_episode, consensus["run_id"])
             shown_run_ids = [*shown_run_ids, consensus["run_id"]]
 
+    aid = _usable_aid(aids_path, trace)
+    aids_seen_path = aid_exposure_path(annotations_path)
+
     with editor_area:
         out_row, val_errors = _render_label_editor(
             selected_episode,
@@ -1878,6 +2078,12 @@ def main() -> None:
                 consensus=consensus,
                 used_as_starting_point=prefill_key in st.session_state,
             )
+            out_row["reading_aids"] = build_reading_aids(
+                setting_on=aids_on,
+                available=aid is not None,
+                exposures=load_aid_exposures(aids_seen_path, selected_episode),
+                existing=existing_row,
+            )
             annotation_rows[selected_episode] = out_row
             save_annotations(annotations_path, annotation_rows)
             st.session_state.pop(prefill_key, None)
@@ -1887,115 +2093,14 @@ def main() -> None:
                 st.rerun()  # The blind version is on disk, so the pre-labels may now appear.
 
     st.divider()
-    st.subheader("Trajectory")
-    step_pick_options = _ordered_step_indices(events)
-    focus_widget_key = f"focus_step_pick::{selected_episode}"
-    traj_df_key = f"traj_df::{selected_episode}"
-    has_traj = bool(step_pick_options)
-    cur_focus = 0
-    if not step_pick_options:
-        st.info("This episode has no events.")
+    if aids_on:
+        trajectory_area, aids_area = st.columns([3, 1])
+        with aids_area:
+            _render_aids_panel(aid, selected_episode, aids_seen_path)
     else:
-        st.caption(
-            "Choose **Focus step** from the dropdown, or select a **single row** in the trajectory table. "
-            "The **focus_here** column (●) only marks the current focus; it is not a control."
-        )
-        if focus_widget_key not in st.session_state:
-            st.session_state[focus_widget_key] = step_pick_options[0]
-
-        tcol1, tcol2, tcol3, tcol4 = st.columns(4)
-        show_full = tcol1.checkbox("Full observation/thought", value=False)
-        show_full_tool_args = tcol2.checkbox("Full tool args", value=False)
-        show_full_action_payload = tcol3.checkbox("Full action payload", value=False)
-        show_full_state = tcol4.checkbox("Full state snapshot", value=False)
-
-        cur_for_table = int(st.session_state[focus_widget_key])
-        event_rows = []
-        for ev in events:
-            s = int(ev.get("step_index", 0))
-            mark = "●" if s == cur_for_table else ""
-            snap = ev.get("state_snapshot") or {}
-            if show_full_state:
-                state_cell = _short_json(snap, n=8000) if snap else ""
-            else:
-                state_cell = _state_snapshot_summary(snap)
-            event_rows.append(
-                {
-                    "focus_here": mark,
-                    "step": s,
-                    "timestamp": ev.get("timestamp") or "",
-                    "action_type": ev.get("action_type") or "",
-                    "action": ev.get("action_name"),
-                    "tool": ev.get("tool_name"),
-                    "state": state_cell,
-                    "tool_args": ev.get("tool_args") if show_full_tool_args else _short_json(ev.get("tool_args")),
-                    "action_payload": ev.get("action_payload") if show_full_action_payload else _short_json(ev.get("action_payload")),
-                    "reward": ev.get("reward"),
-                    "step_outcome": ev.get("step_outcome") or "",
-                    "event_final_outcome": ev.get("final_outcome", ""),
-                    "event_goal": _short(ev.get("goal"), n=160) if not show_full else (ev.get("goal") or ""),
-                    "metadata": _event_metadata_summary(ev.get("metadata")),
-                    "terminal": ev.get("is_terminal"),
-                    "observation": ev.get("observation") if show_full else _short(ev.get("observation")),
-                    "thought": ev.get("agent_thought") if show_full else _short(ev.get("agent_thought")),
-                }
-            )
-        traj_df = pd.DataFrame(event_rows)
-        sel = st.dataframe(
-            traj_df,
-            use_container_width=True,
-            height=420,
-            on_select="rerun",
-            selection_mode="single-row",
-            key=traj_df_key,
-        )
-        if sel.selection.rows:
-            row_i = int(sel.selection.rows[0])
-            if 0 <= row_i < len(traj_df):
-                picked = int(traj_df.iloc[row_i]["step"])
-                # Must run before st.selectbox(..., key=focus_widget_key) — Streamlit forbids
-                # assigning that key after the widget is created.
-                st.session_state[focus_widget_key] = picked
-
-        st.selectbox(
-            "Focus step (full text / neighbor context)",
-            options=step_pick_options,
-            key=focus_widget_key,
-        )
-        cur_focus = int(st.session_state[focus_widget_key])
-
-    if has_traj:
-        j = _list_index_for_focus_step(events, cur_focus)
-        ev_full = _event_for_focus_step(events, cur_focus)
-        with st.expander("Full text at focus step", expanded=False):
-            st.markdown("**Observation**")
-            st.text(ev_full.get("observation") or "")
-            st.markdown("**Thought**")
-            st.text(ev_full.get("agent_thought") or "")
-
-        st.subheader("Step context")
-        step = cur_focus
-        left_col, right_col = st.columns(2)
-        prev_ev = events[j - 1] if j is not None and j > 0 else None
-        cur_ev = ev_full
-        next_ev = events[j + 1] if j is not None and 0 <= j + 1 < len(events) else None
-        with left_col:
-            st.markdown(f"**Step {step - 1} (previous)**")
-            st.json(prev_ev if prev_ev else {"info": "N/A"}, expanded=False)
-            st.markdown(f"**Step {step} (focus)**")
-            st.json(cur_ev if cur_ev else {"info": "N/A"}, expanded=False)
-        with right_col:
-            st.markdown(f"**Step {step + 1} (next)**")
-            st.json(next_ev if next_ev else {"info": "N/A"}, expanded=False)
-            if cur_ev and next_ev:
-                st.markdown("**Quick diff**")
-                st.write(
-                    {
-                        "action_change": f"{cur_ev.get('action_name')} -> {next_ev.get('action_name')}",
-                        "tool_change": f"{cur_ev.get('tool_name')} -> {next_ev.get('tool_name')}",
-                        "url_change": f"{(cur_ev.get('state_snapshot') or {}).get('url')} -> {(next_ev.get('state_snapshot') or {}).get('url')}",
-                    }
-                )
+        trajectory_area = st.container()
+    with trajectory_area:
+        _render_trajectory(selected_episode, events)
 
     st.subheader("Labeling progress (this run)")
     labeled = sum(

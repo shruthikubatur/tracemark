@@ -11,6 +11,8 @@ A local Streamlit tool for labeling failures in AI agent trajectories. Annotator
 - `scripts/normalize_traces.py`: converts raw results into `normalized.jsonl`. `scripts/download_crmarena_results.py`: fetches CRMArena results stored in Git LFS.
 - `src/tracemark/labels.py`: label document shape and validation, shared by the UI and the pre-label parser.
 - `src/tracemark/prelabel/`, `scripts/prelabel_traces.py`: optional LLM pre-labels (`.[llm]` extra). Only the script calls APIs, and only with `--yes`. Tests use `FakeProvider`. The UI shows pre-label controls only when started with `-- --prelabels`.
+- `src/tracemark/llm/`: LLM clients, configs and files shared by pre-labels and reading aids. It must not know about labels.
+- `src/tracemark/aids/`, `scripts/generate_aids.py`: optional reading aids. They must never contain or imply a label. After editing a prompt in `aids/prompt.py`, raise `PROMPT_VERSION`. New dataset reference fields go in the sealed list in `aids/view.py`.
 - `scripts/split_golden_manifest.py`, `scripts/filter_normalized_by_manifest.py`: split work between annotators.
 - `examples/normalized.jsonl`: two synthetic traces. The UI loads these when `outputs/` has no runs.
 - `docs/LABELING.md`: labeling workflow and taxonomy descriptions.

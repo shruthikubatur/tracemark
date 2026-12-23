@@ -7,6 +7,7 @@ __pycache__/
 outputs/
 data/
 prelabel_config.yaml
+aids_config.yaml
 
 # Claude Code personal files
 CLAUDE.local.md

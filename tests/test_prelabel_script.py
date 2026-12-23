@@ -9,7 +9,7 @@ import pytest
 from prelabel_helpers import reply, step_label
 
 from tracemark.prelabel import runner
-from tracemark.prelabel.providers import FakeProvider, ProviderError, make_provider
+from tracemark.llm.providers import FakeProvider, ProviderError, make_provider
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO_ROOT / "examples" / "normalized.jsonl"
@@ -27,7 +27,7 @@ def workspace(tmp_path, monkeypatch):
     """A config for one Anthropic model whose client is replaced by a fake."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     monkeypatch.setenv("OPENAI_API_KEY", KEY + "-openai")
-    provider = FakeProvider()
+    provider = FakeProvider(runner.fake_label)
     created = []
 
     def factory(**settings):

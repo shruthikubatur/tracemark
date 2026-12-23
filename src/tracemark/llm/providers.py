@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
@@ -25,6 +24,18 @@ class Prompt:
     @property
     def text(self) -> str:
         return self.prefix + self.suffix
+
+
+def retry_prompt(prompt: Prompt, reply: str, errors: list[str]) -> Prompt:
+    problems = "\n".join(f"- {e}" for e in errors)
+    return Prompt(
+        prefix=prompt.prefix,
+        suffix=(
+            f"{prompt.suffix}\n\n# Your previous reply\n\n{reply}\n\n"
+            f"# Problems with that reply\n\n{problems}\n\n"
+            "Return the full corrected JSON object and nothing else."
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -161,39 +172,13 @@ class OpenAIProvider:
         )
 
 
-def _fake_reply(prompt: Prompt) -> str:
-    """A valid label on the first step found in the trace. It means nothing."""
-    match = re.search(r'"step": (\d+)', prompt.suffix)
-    return json.dumps(
-        {
-            "is_failure_trace": True,
-            "step_labels": [
-                {
-                    "step": int(match.group(1)) if match else 0,
-                    "primitive": "Boundary",
-                    "subtype": "temporal",
-                    "tag": "",
-                    "explanation": "Placeholder from the fake provider.",
-                    "confidence": "low",
-                    "is_root_cause": True,
-                    "is_secondary": False,
-                }
-            ],
-            "propagation_events": [],
-            "looping": {"present": False},
-            "external_system": {"present": False},
-            "notes": "Placeholder from the fake provider.",
-        }
-    )
-
-
 class FakeProvider:
     """Returns fixed replies in order, repeating the last one. Makes no network calls."""
 
     name = "fake"
 
-    def __init__(self, replies: list[str] | Callable[[Prompt], str] | None = None) -> None:
-        self._replies = replies if replies is not None else _fake_reply
+    def __init__(self, replies: list[str] | Callable[[Prompt], str]) -> None:
+        self._replies = replies
         self.prompts: list[Prompt] = []
 
     def complete(self, prompt: Prompt) -> Completion:
@@ -212,6 +197,7 @@ def make_provider(
     max_output_tokens: int,
     temperature: float | None = None,
     effort: str | None = None,
+    fake_reply: Callable[[Prompt], str] | None = None,
 ) -> Provider:
     if provider == "anthropic":
         return AnthropicProvider(model=model, max_output_tokens=max_output_tokens, effort=effort)
@@ -223,5 +209,20 @@ def make_provider(
             effort=effort,
         )
     if provider == "fake":
-        return FakeProvider()
+        if fake_reply is None:
+            raise ValueError("The fake provider needs a fake_reply.")
+        return FakeProvider(fake_reply)
     raise ValueError(f"Unknown provider {provider!r}")
+
+
+def extract_object(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None, "The reply does not contain a JSON object."
+    try:
+        value = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as exc:
+        return None, f"The reply is not valid JSON: {exc}"
+    if not isinstance(value, dict):
+        return None, "The reply is not a JSON object."
+    return value, None

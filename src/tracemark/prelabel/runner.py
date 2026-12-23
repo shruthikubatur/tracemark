@@ -3,61 +3,61 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from tracemark.llm.config import (
+    ConfigError,
+    ModelConfig,
+    cost_lines,
+    parse_model,
+    positive_int,
+    read_config,
+    read_setting_file,
+    reject_unknown,
+)
+from tracemark.llm.files import load_records, read_cache, write_text
+from tracemark.llm.providers import Prompt, Provider, ProviderError, make_provider, redact_keys
+from tracemark.llm.trace_text import TraceTooLongError, sha256_text
 from tracemark.ontology import SCHEMA_VERSION
 from tracemark.prelabel.parse import LabelResult, request_label
-from tracemark.prelabel.prompt import (
-    DEFAULT_TEMPLATE,
-    TraceTooLongError,
-    build_prompt,
-    check_template,
-    sha256_text,
-    trace_sha256,
-)
-from tracemark.prelabel.providers import (
-    Prompt,
-    Provider,
-    ProviderError,
-    make_provider,
-    redact_keys,
-)
+from tracemark.prelabel.prompt import DEFAULT_TEMPLATE, build_prompt, check_template, trace_sha256
 
-PROVIDERS = ("anthropic", "openai", "fake")
-
-# Tokenizers differ by model. Three characters per token errs on the high side.
-CHARS_PER_TOKEN = 3
 MAX_CONSECUTIVE_FAILURES = 3
 
 
-class ConfigError(ValueError):
-    pass
-
-
-@dataclass(frozen=True)
-class ModelConfig:
-    provider: str
-    model: str
-    max_output_tokens: int
-    temperature: float | None = None
-    effort: str | None = None
-    input_price_per_mtok: float | None = None
-    output_price_per_mtok: float | None = None
-
-    @property
-    def request_settings(self) -> dict[str, Any]:
-        """Everything that can change the reply. Prices cannot."""
-        return {
-            "provider": self.provider,
-            "model": self.model,
-            "max_output_tokens": self.max_output_tokens,
-            "temperature": self.temperature,
-            "effort": self.effort,
+def fake_label(prompt: Prompt) -> str:
+    """A valid label on the first step found in the trace. It means nothing."""
+    match = re.search(r'"step": (\d+)', prompt.suffix)
+    return json.dumps(
+        {
+            "is_failure_trace": True,
+            "step_labels": [
+                {
+                    "step": int(match.group(1)) if match else 0,
+                    "primitive": "Boundary",
+                    "subtype": "temporal",
+                    "tag": "",
+                    "explanation": "Placeholder from the fake provider.",
+                    "confidence": "low",
+                    "is_root_cause": True,
+                    "is_secondary": False,
+                }
+            ],
+            "propagation_events": [],
+            "looping": {"present": False},
+            "external_system": {"present": False},
+            "notes": "Placeholder from the fake provider.",
         }
+    )
+
+
+def make_label_provider(**settings: Any) -> Provider:
+    return make_provider(**settings, fake_reply=fake_label)
 
 
 @dataclass(frozen=True)
@@ -85,118 +85,34 @@ class RunConfig:
         )
 
 
-def _reject_unknown(name: str, data: dict[str, Any], allowed: set[str]) -> None:
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        hint = " API keys belong in environment variables." if any("key" in k for k in unknown) else ""
-        raise ConfigError(f"{name}: unknown setting(s) {', '.join(unknown)}.{hint}")
-
-
-def _positive_int(name: str, value: Any) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise ConfigError(f"{name} must be a whole number of at least 1.")
-    return value
-
-
-def _optional_number(name: str, value: Any) -> float | None:
-    if value is None:
-        return None
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
-        raise ConfigError(f"{name} must be a number of at least 0, or null.")
-    return float(value)
-
-
-def _parse_model(i: int, data: Any) -> ModelConfig:
-    name = f"models[{i}]"
-    if not isinstance(data, dict):
-        raise ConfigError(f"{name} must be a mapping.")
-    _reject_unknown(name, data, set(ModelConfig.__dataclass_fields__))
-    if data.get("provider") not in PROVIDERS:
-        raise ConfigError(f"{name}.provider must be one of: {', '.join(PROVIDERS)}.")
-    if not isinstance(data.get("model"), str) or not data["model"].strip():
-        raise ConfigError(f"{name}.model is required.")
-    temperature = _optional_number(f"{name}.temperature", data.get("temperature"))
-    if data["provider"] == "anthropic" and temperature is not None:
-        raise ConfigError(
-            f"{name}: the current Anthropic API rejects temperature. Set it to null."
-        )
-    return ModelConfig(
-        provider=data["provider"],
-        model=data["model"].strip(),
-        max_output_tokens=_positive_int(f"{name}.max_output_tokens", data.get("max_output_tokens")),
-        temperature=temperature,
-        effort=data.get("effort"),
-        input_price_per_mtok=_optional_number(
-            f"{name}.input_price_per_mtok", data.get("input_price_per_mtok")
-        ),
-        output_price_per_mtok=_optional_number(
-            f"{name}.output_price_per_mtok", data.get("output_price_per_mtok")
-        ),
-    )
-
-
-def _read_setting_file(config_path: Path, name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigError(f"{name} is required. Point it at a text file.")
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = config_path.parent / path
-    if not path.is_file():
-        raise ConfigError(f"{name}: no file at {path}")
-    text = path.read_text(encoding="utf-8")
-    if not text.strip():
-        raise ConfigError(f"{name}: {path} is empty.")
-    return text
-
-
 def load_config(path: Path) -> RunConfig:
     """Read a YAML or JSON config. Relative paths in it start at the config's folder."""
-    if not path.is_file():
-        raise ConfigError(f"No config file at {path}. Start from prelabel_config.example.yaml.")
-    text = path.read_text(encoding="utf-8")
-    try:
-        if path.suffix == ".json":
-            data = json.loads(text)
-        else:
-            try:
-                import yaml
-            except ImportError as exc:
-                raise ConfigError(
-                    'YAML configs need PyYAML. Run: pip install -e ".[llm]"'
-                ) from exc
-            try:
-                data = yaml.safe_load(text)
-            except yaml.YAMLError as exc:
-                raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise ConfigError(f"{path} is not valid JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ConfigError(f"{path} must contain settings.")
-    _reject_unknown(
+    data = read_config(path, example="prelabel_config.example.yaml")
+    reject_unknown(
         "config",
         data,
         {"models", "guide_path", "prompt_template_path", "samples_per_model", "max_trace_chars"},
     )
     if not isinstance(data.get("models"), list) or not data["models"]:
         raise ConfigError("models must list at least one model.")
-    models = tuple(_parse_model(i, m) for i, m in enumerate(data["models"]))
+    models = tuple(parse_model(f"models[{i}]", m) for i, m in enumerate(data["models"]))
     names = [(m.provider, m.model) for m in models]
     if len(set(names)) != len(names):
         raise ConfigError("Each provider and model pair may appear only once.")
 
     template = DEFAULT_TEMPLATE
     if data.get("prompt_template_path"):
-        template = _read_setting_file(path, "prompt_template_path", data["prompt_template_path"])
+        template = read_setting_file(path, "prompt_template_path", data["prompt_template_path"])
     try:
         check_template(template)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     return RunConfig(
         models=models,
-        guide=_read_setting_file(path, "guide_path", data.get("guide_path")),
+        guide=read_setting_file(path, "guide_path", data.get("guide_path")),
         template=template,
-        max_trace_chars=_positive_int("max_trace_chars", data.get("max_trace_chars")),
-        samples_per_model=_positive_int("samples_per_model", data.get("samples_per_model", 1)),
+        max_trace_chars=positive_int("max_trace_chars", data.get("max_trace_chars")),
+        samples_per_model=positive_int("samples_per_model", data.get("samples_per_model", 1)),
     )
 
 
@@ -243,21 +159,6 @@ class Plan:
         return [j for j in self.jobs if j.cache_key not in self.cached]
 
 
-def _read_cache(cache_dir: Path, key: str) -> dict[str, Any] | None:
-    try:
-        return json.loads((cache_dir / f"{key}.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
-def _write_text(path: Path, text: str) -> None:
-    """Write through a temporary file. Every file a run creates goes through here."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(redact_keys(text), encoding="utf-8")
-    tmp.replace(path)
-
-
 def make_plan(traces: Iterable[dict[str, Any]], config: RunConfig, cache_dir: Path) -> Plan:
     jobs: list[Job] = []
     skipped: dict[str, str] = {}
@@ -295,7 +196,7 @@ def make_plan(traces: Iterable[dict[str, Any]], config: RunConfig, cache_dir: Pa
                 )
     cached = {}
     for job in jobs:
-        stored = _read_cache(cache_dir, job.cache_key)
+        stored = read_cache(cache_dir, job.cache_key)
         if stored is not None:
             cached[job.cache_key] = stored
     return Plan(jobs, cached, dict(datasets), sum(datasets.values()), skipped)
@@ -315,31 +216,12 @@ def describe_plan(plan: Plan, config: RunConfig) -> str:
     ]
     for episode_id, reason in plan.skipped.items():
         lines.append(f"  Skipped {episode_id}: {reason}")
-    total, unknown_price = 0.0, False
-    for model in config.models:
-        jobs = [j for j in pending if j.model == model]
-        tokens_in = sum(len(j.prompt.text) // CHARS_PER_TOKEN + 1 for j in jobs)
-        tokens_out = len(jobs) * model.max_output_tokens
-        line = (
-            f"  {model.provider}/{model.model}: {len(jobs)} calls, about {tokens_in:,} input tokens, "
-            f"at most {tokens_out:,} output tokens"
-        )
-        if model.provider == "fake" or not jobs:
-            lines.append(f"{line}, $0.00")
-        elif model.input_price_per_mtok is None or model.output_price_per_mtok is None:
-            unknown_price = True
-            lines.append(f"{line}, cost unknown (add prices to the config)")
-        else:
-            cost = (
-                tokens_in * model.input_price_per_mtok + tokens_out * model.output_price_per_mtok
-            ) / 1_000_000
-            total += cost
-            lines.append(f"{line}, about ${cost:,.2f}")
-    lines.append(
-        f"  Estimated cost: ${total:,.2f}"
-        + (" plus the models with unknown prices" if unknown_price else "")
+    lines += cost_lines(
+        [
+            (model, [len(j.prompt.text) for j in pending if j.model == model])
+            for model in config.models
+        ]
     )
-    lines.append("  This is a rough estimate. It counts characters and assumes full-length replies.")
     lines.append("  An invalid reply is retried once, which can more than double the cost of that call.")
     return "\n".join(lines)
 
@@ -373,13 +255,6 @@ def _record(job: Job, stored: dict[str, Any], run_id: str, config: RunConfig) ->
     }
 
 
-def load_records(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    with path.open("r", encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
 def _record_key(record: dict[str, Any]) -> tuple[Any, ...]:
     return (record["episode_id"], record["provider"], record["model"], record["sample_index"])
 
@@ -398,7 +273,7 @@ def execute_plan(
     *,
     output: Path,
     cache_dir: Path,
-    provider_factory: Callable[..., Provider] = make_provider,
+    provider_factory: Callable[..., Provider] = make_label_provider,
     log: Callable[[str], None] = print,
 ) -> list[str]:
     """Send the pending calls and write the run file. Return the calls that failed.
@@ -438,7 +313,7 @@ def execute_plan(
                 **asdict(result),
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
-            _write_text(cache_dir / f"{job.cache_key}.json", json.dumps(stored, ensure_ascii=False))
+            write_text(cache_dir / f"{job.cache_key}.json", json.dumps(stored, ensure_ascii=False))
             results[job.cache_key] = stored
             log(f"[{done}/{len(pending)}] {name}: {result.status}")
 
@@ -448,7 +323,7 @@ def execute_plan(
             record = _record(job, results[job.cache_key], output.stem, config)
             records[_record_key(record)] = record
     if records:
-        _write_text(
+        write_text(
             output, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records.values())
         )
     return failures
