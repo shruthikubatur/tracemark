@@ -88,7 +88,7 @@ def test_the_second_check_causes_a_rewrite(tmp_path, answer) -> None:
 def test_rejected_aids_leave_no_text_in_the_record(tmp_path) -> None:
     provider = Scripted([BAD] * 3)
     [r] = _go(tmp_path, provider)
-    assert (r["status"], r["segments"], r["changes"], r["links"]) == ("rejected", [], [], [])
+    assert (r["status"], r["segments"], r["changes"]) == ("rejected", [], [])
     assert "mistake" not in json.dumps(r)
     assert len(provider.prompts) == 3
     _go(tmp_path, provider)

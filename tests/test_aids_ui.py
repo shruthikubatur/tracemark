@@ -37,7 +37,6 @@ def _write_aids(**extra) -> None:
             {"step": s, "note": "The tool returned a value."}
             for s in sorted(trace_facts(trace).tool_steps)
         ],
-        "links": [],
         "truncated_fields": [],
         **extra,
     }
@@ -105,6 +104,13 @@ def test_opening_the_panel_is_recorded_for_good() -> None:
     assert len(EXPOSURE.read_text().splitlines()) == 2
 
 
+def test_links_in_an_older_aids_file_are_not_shown() -> None:
+    _write_aids(links=[{"step": 1, "source_step": 0, "item": "calendar entry"}])
+    page = _page(_toggle(_toggle(_open(), "Reading aids"), "Open"))
+    assert NOTE in page
+    assert "calendar entry" not in page
+
+
 def test_a_label_saved_before_opening_is_marked() -> None:
     _write_aids()
     at = _open()
@@ -118,7 +124,7 @@ def test_a_label_saved_before_opening_is_marked() -> None:
     [
         {"trace_sha256": "old"},
         {"status": "rejected"},
-        {"links": [{"step": 1, "source_step": 0, "item": "mistake"}]},
+        {"segments": [{"start_step": 0, "end_step": 1, "summary": "A mistake."}]},
     ],
 )
 def test_unusable_aids_are_not_shown(change) -> None:

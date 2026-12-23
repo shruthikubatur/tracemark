@@ -131,16 +131,8 @@ def test_every_tool_result_needs_a_note() -> None:
     assert errors == ["changes must have a note for every tool result. Add: [1, 2]"]
 
 
-def test_links_must_start_at_a_tool_result() -> None:
-    message = trace()
-    message["events"][0] = {"step_index": 0, "action_type": "message", "observation": "Hi."}
-    errors = check_aids(aids(), trace_facts(message))
-    assert errors == ["links[0].source_step must be a step with a tool result"]
-
-
-def test_changes_and_links_are_checked_too() -> None:
+def test_changes_are_checked_too() -> None:
     assert check_aids(aids(changes=[{"step": 1, "note": "A mistake."}]), FACTS)
-    assert check_aids(aids(links=[{"step": 1, "source_step": 0, "item": "wrong ID"}]), FACTS)
 
 
 @pytest.mark.parametrize(
@@ -153,9 +145,8 @@ def test_changes_and_links_are_checked_too() -> None:
         ({"changes": [{"step": True, "note": "Text."}]}, "step number"),
         ({"changes": [{"step": 1, "note": "Text."}] * 2}, "one note per step"),
         ({"changes": [{"step": 1, "note": "x" * 500}]}, "longer than"),
-        ({"links": [{"step": 1, "source_step": 1, "item": "cup"}]}, "earlier"),
-        ({"links": [{"step": 0, "source_step": 2, "item": "cup"}]}, "earlier"),
-        ({"links": "none"}, "must be a list"),
+        ({"changes": "none"}, "must be a list"),
+        ({"links": []}, "exactly these keys"),
     ],
 )
 def test_bad_structure_is_rejected(change, message) -> None:
@@ -164,10 +155,10 @@ def test_bad_structure_is_rejected(change, message) -> None:
 
 def test_segments_have_a_maximum_length() -> None:
     whole = [{"start_step": 0, "end_step": 10, "summary": "Text."}]
-    data = {"segments": whole, "changes": [], "links": []}
+    data = {"segments": whole, "changes": []}
     assert any("more than 10" in e for e in check_aids(data, TraceFacts(frozenset(range(11)), frozenset(), frozenset())))
 
 
 def test_prompt_edits_need_a_new_version() -> None:
     """If this fails, raise PROMPT_VERSION and update both values here."""
-    assert (PROMPT_VERSION, PROMPT_SHA256[:16]) == ("aids_v2", "ceed33b7894e7d17")
+    assert (PROMPT_VERSION, PROMPT_SHA256[:16]) == ("aids_v3", "faa1dd16611f80cf")

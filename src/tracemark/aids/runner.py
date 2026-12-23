@@ -79,7 +79,6 @@ def fake_aid(prompt: Prompt) -> str:
             "changes": [
                 {"step": s, "note": "Placeholder note."} for s in sorted(facts.tool_steps)
             ],
-            "links": [],
         }
     )
 
@@ -240,7 +239,7 @@ def write_aids(provider: Provider, job: Job) -> dict[str, Any]:
 
 def _record(job: Job, stored: dict[str, Any]) -> dict[str, Any]:
     """The public record. Rejected text stays in the cache, where the UI never looks."""
-    aids = stored["aids"] or {"segments": [], "changes": [], "links": []}
+    aids = stored["aids"] or {"segments": [], "changes": []}
     return {
         "episode_id": job.episode_id,
         "aid_id": sha256_text(job.cache_key + stored["created_at"])[:16],

@@ -32,6 +32,5 @@ def aids(**extra: Any) -> dict[str, Any]:
             {"step": 1, "note": "The agent now holds cup 1."},
             {"step": 2, "note": "The drawer is now open."},
         ],
-        "links": [{"step": 1, "source_step": 0, "item": "location of cup 1"}],
         **extra,
     }

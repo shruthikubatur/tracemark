@@ -18,12 +18,12 @@ from tracemark.ontology import (
 )
 
 MAX_SEGMENT_STEPS = 10
-MAX_CHARS = {"summary": 400, "note": 240, "item": 80}
+MAX_CHARS = {"summary": 400, "note": 240}
 
+# No links from a step to its source: a step without one would stand out as unsupported.
 _SHAPE = {
     "segments": {"start_step": int, "end_step": int, "summary": str},
     "changes": {"step": int, "note": str},
-    "links": {"step": int, "source_step": int, "item": str},
 }
 
 _LABEL_WORDS = r"""
@@ -167,11 +167,6 @@ def _check_steps(data: dict[str, Any], facts: TraceFacts) -> list[str]:
     unnoted = sorted(facts.tool_steps - set(noted))
     if unnoted:
         errors.append(f"changes must have a note for every tool result. Add: {unnoted}")
-    for i, link in enumerate(data["links"]):
-        if link["source_step"] >= link["step"]:
-            errors.append(f"links[{i}].source_step must be earlier than its step")
-        if link["source_step"] not in facts.tool_steps:
-            errors.append(f"links[{i}].source_step must be a step with a tool result")
     return errors
 
 

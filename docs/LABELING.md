@@ -262,7 +262,8 @@ Reading aids are neutral notes from an LLM. They live in `outputs/<run>/aids/`, 
 
 - **Summary**: what happens in each run of consecutive steps.
 - **What changed**: a note for every tool result, and for new user messages.
-- **Where information came from**: a step that uses information, and the earlier tool result it came from. A step with no link is not a sign of a problem. The LLM can miss links, and information from user messages is never linked.
+
+Aids do not say where a step got its information. A step with no source would stand out, and that could point to a failure step. Older aids files may hold such links. The UI does not show them.
 
 ### What the model sees
 
@@ -278,7 +279,7 @@ It only knows the field names listed in `src/tracemark/aids/view.py`. Add the na
 
 ### How aids are checked
 
-1. The structure must be right. Segments must cover every step, every tool result must have a note, and links must start at a tool result.
+1. The structure must be right. Segments must cover every step, and every tool result must have a note.
 2. Label names and words that judge or hint are rejected. This includes everyday uses of words such as "state" and "error". Words about the agent's own thinking, such as "thought", are rejected too.
 3. A second LLM call reads only the notes and flags any that judge, contrast or hint. It also flags notes that give the agent's own conclusions as facts.
 

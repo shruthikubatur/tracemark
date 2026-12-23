@@ -1795,7 +1795,7 @@ def _usable_aid(path: str | None, trace: dict[str, Any]) -> dict[str, Any] | Non
     aid = load_aids(path, _file_version(path)).get(str(trace["episode_id"])) if path else None
     if aid is None or aid["status"] != "valid" or aid["trace_sha256"] != aid_trace_sha256(trace):
         return None
-    notes = {key: aid[key] for key in ("segments", "changes", "links")}
+    notes = {key: aid[key] for key in ("segments", "changes")}
     return None if check_aids(notes, trace_facts(trace)) else aid
 
 
@@ -1826,14 +1826,6 @@ def _render_aids_panel(aid: dict[str, Any] | None, episode_id: str, seen_path: P
         for change in aid["changes"]:
             st.markdown(f"**Step {change['step']}.** {_escape_markdown(change['note'])}")
         if not aid["changes"]:
-            st.caption("No notes.")
-        st.markdown(":blue[Where information came from]")
-        for link in aid["links"]:
-            st.markdown(
-                f"**Step {link['step']}** uses {_escape_markdown(link['item'])} "
-                f"from **step {link['source_step']}**."
-            )
-        if not aid["links"]:
             st.caption("No notes.")
 
 

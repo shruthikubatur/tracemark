@@ -12,7 +12,7 @@ from tracemark.aids.view import aid_view
 from tracemark.llm.providers import Prompt
 from tracemark.llm.trace_text import fit_view, sha256_text
 
-PROMPT_VERSION = "aids_v2"
+PROMPT_VERSION = "aids_v3"
 
 WRITE_PROMPT = f"""You write reading aids for the recorded run of an AI agent.
 A person will read the whole run and form their own view of it. Your notes help them find their way
@@ -22,8 +22,7 @@ Return one JSON object and nothing else. Use exactly these keys:
 
 {{
   "segments": [{{"start_step": number, "end_step": number, "summary": text}}],
-  "changes": [{{"step": number, "note": text}}],
-  "links": [{{"step": number, "source_step": number, "item": text}}]
+  "changes": [{{"step": number, "note": text}}]
 }}
 
 - segments: split the run into runs of consecutive steps. Cover every step exactly once, in order.
@@ -34,10 +33,6 @@ Return one JSON object and nothing else. Use exactly these keys:
   the tool returned or what it updated. For a user message, say what the user asked for or gave.
   Skip messages that just pass along a tool result. At most {MAX_CHARS["note"]} characters and one
   note per step.
-- links: every agent step that uses information from an earlier tool result. source_step is the
-  step where the tool returned that information. It must be a step with a tool result, never a
-  message from the user or the agent. item names the information, such as "order ID". At most
-  {MAX_CHARS["item"]} characters.
 
 Rules for all text:
 
@@ -51,8 +46,8 @@ Rules for all text:
 - Never classify the agent's behavior or reasoning.
 - When the agent sorts, counts, picks or concludes something, say that the agent listed or said it.
   Write "the tasks the agent listed as outside the stage", never "the tasks outside the stage".
-- Never say where the agent got its information, apart from the links. Never mention the agent's
-  thoughts or say that something came from them. Report what the agent did and said.
+- Never say where the agent got its information. Never mention the agent's thoughts or say that
+  something came from them. Report what the agent did and said.
 - Do not use these words or similar ones, even in a quote or in their everyday sense: error,
   mistake, wrong, fail, should, correct, incorrect, invalid, success, problem, missing, ignored,
   state, boundary, decision, cause, loop, commit, detect, not, without, never, again, repeat,
@@ -82,8 +77,7 @@ Flag a note if it does any of these, directly or by implication:
 - classifies the agent's behavior or reasoning
 - presents the agent's own sorting, count or conclusion as a fact, without saying that the agent
   listed or said it. What a tool returned or a user asked may be reported directly.
-- says or implies where the agent got its information, such as from its own thinking. Notes named
-  "links" may name the information a step uses.
+- says or implies where the agent got its information, such as from its own thinking
 
 A quoted status or stage value, such as 'Not Started', is data from the record. Do not flag a note
 for the words inside such a value.
@@ -113,8 +107,6 @@ def _position(place: str, aids: dict[str, Any]) -> str:
     row = aids[section][index]
     if section == "segments":
         return f"steps {row['start_step']} to {row['end_step']}"
-    if section == "links":
-        return f"step {row['step']}, from step {row['source_step']}"
     return f"step {row['step']}"
 
 
